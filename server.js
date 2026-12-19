@@ -1,7 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execSync } = require('child_process');
 
 const PORT = process.env.PORT || 3001;
 const PUBLIC_DIR = path.resolve(__dirname);
@@ -14,6 +14,7 @@ try {
 } catch (e) {}
 
 const separationJobs = new Map();
+let activeProcess = null; // { id, proc, watchdog }
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -46,6 +47,33 @@ function getStemPaths(id) {
   };
 }
 
+function killProcessTree(proc) {
+  if (!proc || !proc.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execSync(`taskkill /PID ${proc.pid} /T /F`, { stdio: 'ignore' });
+    } else {
+      proc.kill('SIGKILL');
+    }
+  } catch (e) {
+    try { proc.kill(); } catch (_) {}
+  }
+}
+
+function cancelActiveJob(reason) {
+  if (!activeProcess) return;
+  const { id, proc, watchdog } = activeProcess;
+  activeProcess = null;
+  if (watchdog) clearTimeout(watchdog);
+  killProcessTree(proc);
+  const oldJob = separationJobs.get(id);
+  if (oldJob && oldJob.status === 'running') {
+    oldJob.status = 'error';
+    oldJob.error = reason || 'Cancelled by newer video';
+    oldJob.stage = oldJob.error;
+  }
+}
+
 function startSeparationJob(id, force) {
   const existing = separationJobs.get(id);
   if (existing && existing.status === 'running') {
@@ -69,6 +97,12 @@ function startSeparationJob(id, force) {
     }
   }
 
+  // Cancel any previous running separation so GPU VRAM never deadlocks
+  if (activeProcess && activeProcess.id !== id) {
+    console.log(`[AI] Cancelling previous job ${activeProcess.id} in favor of ${id}`);
+    cancelActiveJob('Superseded by new video');
+  }
+
   const job = {
     id,
     status: 'running',
@@ -83,15 +117,35 @@ function startSeparationJob(id, force) {
   const args = [SEPARATOR_SCRIPT, '--youtube', id, '--id', id];
   if (force) args.push('--force');
 
+  console.log(`[AI] Starting separation for ${id}`);
   const proc = spawn('python', args, {
     env: { ...process.env, KP_CACHE_DIR: CACHE_ROOT, TORCH_HOME: path.join(CACHE_ROOT, 'torch') },
     windowsHide: true
   });
 
+  const entry = { id, proc, watchdog: null };
+  activeProcess = entry;
+
+  function resetWatchdog() {
+    if (entry.watchdog) clearTimeout(entry.watchdog);
+    entry.watchdog = setTimeout(() => {
+      if (job.status === 'running') {
+        console.error(`[AI] Watchdog timeout for ${id}`);
+        job.status = 'error';
+        job.error = 'AI separation timed out waiting for progress';
+        job.stage = job.error;
+        if (activeProcess === entry) activeProcess = null;
+        killProcessTree(proc);
+      }
+    }, 120000);
+  }
+  resetWatchdog();
+
   let stdoutBuf = '';
   let stderrBuf = '';
 
   proc.stdout.on('data', (chunk) => {
+    resetWatchdog();
     stdoutBuf += chunk.toString();
     const lines = stdoutBuf.split('\n');
     stdoutBuf = lines.pop();
@@ -108,16 +162,22 @@ function startSeparationJob(id, force) {
   });
 
   proc.stderr.on('data', (chunk) => {
+    resetWatchdog();
     stderrBuf += chunk.toString();
   });
 
   proc.on('close', (code) => {
+    if (entry.watchdog) clearTimeout(entry.watchdog);
+    if (activeProcess === entry) activeProcess = null;
+    if (job.status === 'error') return;
+
     if (code === 0 && fs.existsSync(paths.inst)) {
       job.status = 'done';
       job.progress = 100;
       if (!job.stage || job.progress < 100) {
         job.stage = '100% voice-free AI instrumental ready!';
       }
+      console.log(`[AI] Completed ${id}: ${job.stage}`);
     } else if (job.status !== 'done') {
       job.status = 'error';
       let errMsg = `Separator exited with code ${code}`;
@@ -136,10 +196,13 @@ function startSeparationJob(id, force) {
       }
       job.error = errMsg;
       job.stage = `AI separation failed: ${errMsg}`;
+      console.error(`[AI] Failed ${id}: ${errMsg}`);
     }
   });
 
   proc.on('error', (err) => {
+    if (entry.watchdog) clearTimeout(entry.watchdog);
+    if (activeProcess === entry) activeProcess = null;
     job.status = 'error';
     job.error = err.message;
     job.stage = `Failed to launch Python AI separator: ${err.message}`;
@@ -151,7 +214,6 @@ function startSeparationJob(id, force) {
 const server = http.createServer((req, res) => {
   let reqPath = decodeURIComponent(req.url.split('?')[0]);
 
-  // API Route: Lyrics search proxy (uses lrclib.net)
   if (reqPath === '/api/lyrics') {
     const urlObj = new URL(req.url, `http://localhost:${PORT}`);
     const q = urlObj.searchParams.get('q');
@@ -167,7 +229,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // API Route: YouTube metadata / oEmbed proxy
   if (reqPath === '/api/yt-meta') {
     const urlObj = new URL(req.url, `http://localhost:${PORT}`);
     const id = urlObj.searchParams.get('id');
@@ -181,7 +242,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // API Route: Start or get AI vocal separation job for YouTube ID
   if (reqPath === '/api/separate') {
     const urlObj = new URL(req.url, `http://localhost:${PORT}`);
     const id = (urlObj.searchParams.get('id') || '').trim();
@@ -193,7 +253,6 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, job);
   }
 
-  // API Route: Poll AI separation status
   if (reqPath === '/api/separate-status') {
     const urlObj = new URL(req.url, `http://localhost:${PORT}`);
     const id = (urlObj.searchParams.get('id') || '').trim();
@@ -217,7 +276,6 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, { id, status: 'idle', progress: 0, stage: 'Not started' });
   }
 
-  // API Route: Stream separated WAV stem with HTTP Range support
   if (reqPath === '/api/stem') {
     const urlObj = new URL(req.url, `http://localhost:${PORT}`);
     const id = (urlObj.searchParams.get('id') || '').trim();
@@ -275,7 +333,6 @@ const server = http.createServer((req, res) => {
 
   const filePath = path.join(PUBLIC_DIR, reqPath);
 
-  // Security: prevent path traversal outside PUBLIC_DIR
   if (!filePath.startsWith(PUBLIC_DIR)) {
     res.writeHead(403, { 'Content-Type': 'text/plain' });
     return res.end('403 Forbidden');
@@ -290,7 +347,6 @@ const server = http.createServer((req, res) => {
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
 
-    // Allow Web Workers and audio processing with proper headers
     res.writeHead(200, {
       'Content-Type': contentType,
       'Content-Length': stats.size,

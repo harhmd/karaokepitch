@@ -67,6 +67,19 @@
 .opc-yt-vr{width:100%;min-height:48px;padding:8px 14px;border:1px solid #475569;border-radius:12px;background:var(--yt-navy2);color:#fff;font-size:15px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:8px;transition:all .15s ease}
 .opc-yt-vr:hover{background:#334155;border-color:#64748b}
 .opc-yt-vr[aria-pressed="true"]{background:var(--yt-cyan);color:var(--yt-navy);border-color:var(--yt-cyan);font-weight:800;box-shadow:0 0 12px rgba(34,184,240,.35)}
+.opc-yt-aibar-wrap{margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--yt-navy2);border:1px solid #334155}
+.opc-yt-aibar{height:8px;border-radius:99px;background:#0f172a;overflow:hidden}
+.opc-yt-aibar span{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--yt-blue),var(--yt-cyan));transition:width .25s ease;border-radius:99px}
+.opc-yt-ai-status{margin:6px 0 0;font-size:13px;font-weight:600;color:#bae6fd;line-height:1.35}
+.opc-yt-ai-status[data-kind="done"]{color:#86efac}
+.opc-yt-ai-status[data-kind="error"]{color:#fca5a5}
+.opc-yt-ai-tools{margin-top:8px;display:flex;flex-direction:column;gap:6px}
+.opc-yt-ai-unmute{width:100%;min-height:42px;padding:6px 12px;border:0;border-radius:10px;background:#22c55e;color:#052e16;font-size:14px;font-weight:800}
+.opc-yt-ai-unmute:hover{background:#4ade80}
+.opc-yt-ai-subrow{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;color:#cbd5e1}
+.opc-yt-ai-syncwrap{display:inline-flex;align-items:center;gap:4px;background:#1e293b;padding:3px 6px;border-radius:8px;border:1px solid #334155}
+.opc-yt-ai-dl{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:8px;background:#1e293b;border:1px solid #475569;color:#38bdf8;font-size:12px;font-weight:700;text-decoration:none}
+.opc-yt-ai-dl:hover{background:#334155;color:#fff}
 .opc-yt-vr-hint{margin:4px 0 0;font-size:13px;line-height:1.4;color:#bae6fd}
 .opc-yt-live{border-top:1px solid #334155;padding-top:12px}
 .opc-yt-go{width:100%;min-height:54px;padding:8px 14px;border:0;border-radius:12px;background:var(--yt-blue);color:#fff;font-size:17px;font-weight:800}

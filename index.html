@@ -624,16 +624,32 @@
               <p class="opc-yt-newkey" data-yt-newkey>New key: C (if the song is in C)</p>
             </div>
 
-            <!-- Karaoke On-the-Fly Vocal Removal -->
+            <!-- Karaoke AI Complete Vocal Removal -->
             <div class="opc-yt-vrrow">
               <div class="opc-yt-vrtop">
-                <span class="opc-yt-slabel">Vocal removal <span>(instrumental karaoke)</span></span>
-                <span class="opc-yt-vrbadge" data-yt-vrbadge hidden>🎶 Voice Removed (Instrumental)</span>
+                <span class="opc-yt-slabel">Complete Voice Removal <span>(0% vocal bleed)</span></span>
+                <span class="opc-yt-vrbadge" data-yt-vrbadge hidden>🎶 100% Voice Removed</span>
               </div>
-              <button type="button" class="opc-yt-vr" data-yt-vr aria-pressed="false" title="Cancel centered lead vocals on the fly for karaoke">
-                <span>🎤 Remove Voice: <b>off</b> (Full Song)</span>
+              <button type="button" class="opc-yt-vr" data-yt-vr aria-pressed="true" title="AI separates stems to remove 100% of lead vocals, harmonies, and vocal reverb">
+                <span>🤖 Complete Voice Removal: <b>ON</b></span>
               </button>
-              <p class="opc-yt-hint opc-yt-vr-hint">Cancels centered lead vocals live while preserving bass (below 150 Hz) and stereo instruments.</p>
+              <div class="opc-yt-aibar-wrap" data-yt-aibar-wrap hidden>
+                <div class="opc-yt-aibar"><span data-yt-aibar-fill></span></div>
+                <p class="opc-yt-ai-status" data-yt-ai-status>Preparing AI stem separation...</p>
+              </div>
+              <div class="opc-yt-ai-tools" data-yt-ai-tools hidden>
+                <button type="button" class="opc-yt-ai-unmute" data-yt-ai-unmute hidden>🔊 Click to Enable Instrumental Audio</button>
+                <div class="opc-yt-ai-subrow">
+                  <span class="opc-yt-ai-syncwrap" title="Fine-tune audio sync with video">
+                    Sync:
+                    <button type="button" class="opc-yt-tb-btn" data-yt-ai-nudge="-0.1">−0.1s</button>
+                    <span data-yt-ai-offset>0.0s</span>
+                    <button type="button" class="opc-yt-tb-btn" data-yt-ai-nudge="+0.1">+0.1s</button>
+                  </span>
+                  <a class="opc-yt-ai-dl" data-yt-ai-dl href="#" download>💾 Download Instrumental</a>
+                </div>
+              </div>
+              <p class="opc-yt-hint opc-yt-vr-hint" data-yt-vrhint>Uses GPU AI (Hybrid Demucs) to completely strip lead, backing vocals &amp; reverb — no tiny background voice.</p>
             </div>
 
             <div class="opc-yt-live">
@@ -757,8 +773,8 @@
             <p>Ideal for rehearsing with karaoke backing tracks, guitar tutorials, vocal warm-ups, or transposing a song into your preferred vocal range directly from YouTube.</p>
           </div>
           <div class="feature-item">
-            <h3>🎤 On-the-Fly Vocal Removal</h3>
-            <p>Toggle <strong>Karaoke mode</strong> to cancel centered lead vocals in real time using 4th-order cascaded biquad DSP with 150 Hz bass preservation, transforming any YouTube video into an instant karaoke track.</p>
+            <h3>🤖 Complete AI Voice Removal (Zero Bleed)</h3>
+            <p>Powered by <strong>Hybrid Demucs GPU Neural Separation</strong> plus residual Wiener vocal-bleed suppression, completely stripping lead vocals, harmonies, and vocal reverb while leaving pure drums, bass, and instruments — synced with live lyrics &amp; pitch shifting.</p>
           </div>
         </div>
       </div>

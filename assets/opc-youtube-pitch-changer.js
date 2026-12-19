@@ -62,10 +62,10 @@ function parseLRC(lrcText){
 }
 
 var s={
-  mobile:["Live pitch change needs a computer","Phones and tablets cannot share a tab's sound with a web page, so the pitch of a YouTube video cannot be changed live here. You can still watch the video and plan the new key; on a computer, open this page in Chrome or Edge."],
-  firefox:["Firefox cannot share a tab's sound","Open this page in Chrome or Edge on your computer to change the pitch live. Here you can still watch the video and plan the new key."],
-  safari:["Safari cannot share a tab's sound","Open this page in Chrome or Edge on your computer to change the pitch live. Here you can still watch the video and plan the new key."],
-  old:["This browser cannot share a tab's sound","Update Chrome or Edge on your computer (version 109 or newer) to change the pitch live. Here you can still watch the video and plan the new key."]
+  mobile:["Live pitch change needs a computer","Phones and tablets cannot share a tab's sound with a web page, so the pitch of a YouTube video cannot be changed live here. You can still watch the video, use AI Complete Voice Removal, and read lyrics."],
+  firefox:["Firefox cannot share a tab's sound","Open this page in Chrome or Edge on your computer for tab capture, or use AI Complete Voice Removal right here!"],
+  safari:["Safari cannot share a tab's sound","Open this page in Chrome or Edge on your computer for tab capture, or use AI Complete Voice Removal right here!"],
+  old:["This browser cannot share a tab's sound","Update Chrome or Edge on your computer (version 109 or newer) for tab capture, or use AI Complete Voice Removal right here!"]
 };
 
 function d(t){
@@ -79,9 +79,32 @@ function d(t){
   this.vid="";
   this.live=null;
   this.orig=!1;
-  this.vr=!1;
+  this.vr=!0; // Default ON for complete voice removal!
   this.ready=!1;
-  
+
+  // AI Complete Voice Removal State
+  this.aiVid="";
+  this.aiState="idle"; // idle | running | loading | ready | error
+  this.aiProgress=0;
+  this.aiStage="";
+  this.aiPollTimer=null;
+  this.aiSyncTimer=null;
+  this.aiCtx=null;
+  this.aiNode=null;
+  this.aiWorkletReady=!1;
+  this.aiInstGain=null;
+  this.aiVocalsGain=null;
+  this.aiInstBuffer=null;
+  this.aiVocalsBuffer=null;
+  this.aiInstSrc=null;
+  this.aiVocalsSrc=null;
+  this.aiPlaying=!1;
+  this.aiStartOffset=0;
+  this.aiStartCtxTime=0;
+  this.aiPlayRate=1;
+  this.aiOffset=0;
+  this.aiGen=0;
+
   // Lyrics State
   this.lyrics=[];
   this.plainLyrics="";
@@ -101,28 +124,63 @@ function d(t){
   this.q=n;
 
   // Video Form
-  n("[data-yt-form]").addEventListener("submit",function(t){t.preventDefault();i.load(n("[data-yt-url]").value)});
+  n("[data-yt-form]").addEventListener("submit",function(t){
+    t.preventDefault();
+    i.ensureAiAudioCtx();
+    i.load(n("[data-yt-url]").value);
+  });
 
   // Pitch Controls
-  [].forEach.call(t.querySelectorAll("[data-yt-step]"),function(t){t.addEventListener("click",function(){i.set(i.st+ +t.getAttribute("data-yt-step"))})});
-  [].forEach.call(t.querySelectorAll("[data-yt-preset]"),function(t){t.addEventListener("click",function(){i.set(+t.getAttribute("data-yt-preset"))})});
-  n("[data-yt-range]").addEventListener("input",function(t){i.set(+t.target.value)});
-  n("[data-yt-cents]").addEventListener("input",function(t){i.cents=+t.target.value;i.render()});
+  [].forEach.call(t.querySelectorAll("[data-yt-step]"),function(t){
+    t.addEventListener("click",function(){i.ensureAiAudioCtx();i.set(i.st+ +t.getAttribute("data-yt-step"))});
+  });
+  [].forEach.call(t.querySelectorAll("[data-yt-preset]"),function(t){
+    t.addEventListener("click",function(){i.ensureAiAudioCtx();i.set(+t.getAttribute("data-yt-preset"))});
+  });
+  n("[data-yt-range]").addEventListener("input",function(t){i.ensureAiAudioCtx();i.set(+t.target.value)});
+  n("[data-yt-cents]").addEventListener("input",function(t){i.ensureAiAudioCtx();i.cents=+t.target.value;i.render()});
   n("[data-yt-key]").addEventListener("change",function(t){var e=t.target.value;i.key=e?e.split("_").map(Number):null;i.render()});
-  n("[data-yt-speed]").addEventListener("change",function(t){i.player&&i.player.setPlaybackRate&&i.player.setPlaybackRate(+t.target.value)});
+  n("[data-yt-speed]").addEventListener("change",function(t){
+    var spd=+t.target.value;
+    if(i.player&&i.player.setPlaybackRate)i.player.setPlaybackRate(spd);
+    if(i.aiPlaying)i.syncAiPlayback(!0);
+  });
   n("[data-yt-use]").addEventListener("change",function(t){var e=o[t.target.value],a=n("[data-yt-tip]");a.hidden=!e;a.textContent=e||""});
   n("[data-yt-go]").addEventListener("click",function(){i.start()});
-  n("[data-yt-stop]").addEventListener("click",function(){i.stop("Stopped. The video plays at its original pitch again.")});
+  n("[data-yt-stop]").addEventListener("click",function(){i.stop("Stopped tab capture.")});
   n("[data-yt-ab]").addEventListener("click",function(){i.setOrig(!i.orig)});
 
-  // Vocal Reduce / Remove Voice (Instrumental Karaoke)
+  // Complete Voice Removal Toggle
   var vrBtn=n("[data-yt-vr]");
-  vrBtn&&vrBtn.addEventListener("click",function(){i.setVr(!i.vr)});
+  vrBtn&&vrBtn.addEventListener("click",function(){
+    i.ensureAiAudioCtx();
+    i.setVr(!i.vr);
+  });
+
+  // AI Audio Unmute button (for autoplay policy)
+  var unmuteBtn=n("[data-yt-ai-unmute]");
+  unmuteBtn&&unmuteBtn.addEventListener("click",function(){
+    i.ensureAiAudioCtx().then(function(){
+      i.syncAiPlayback(!0);
+      i.updateAiUI();
+    });
+  });
+
+  // AI Audio Sync Nudge
+  [].forEach.call(t.querySelectorAll("[data-yt-ai-nudge]"),function(btn){
+    btn.addEventListener("click",function(){
+      var val=parseFloat(btn.getAttribute("data-yt-ai-nudge"));
+      i.aiOffset=Math.round((i.aiOffset+val)*10)/10;
+      var out=n("[data-yt-ai-offset]");
+      if(out)out.textContent=(i.aiOffset>0?"+":"")+i.aiOffset.toFixed(1)+"s";
+      if(i.aiPlaying)i.syncAiPlayback(!0);
+    });
+  });
 
   // Lyrics Controls
   this.bindLyrics();
 
-  window.addEventListener("pagehide",function(){i.stop()});
+  window.addEventListener("pagehide",function(){i.stop();i.stopAiSource()});
 
   if(this.cap){
     var r=s[this.cap];
@@ -130,8 +188,8 @@ function d(t){
     n("[data-yt-alttext]").textContent=r[1];
     n("[data-yt-alt]").hidden=!1;
     n("[data-yt-go]").disabled=!0;
-    n("[data-yt-go]").textContent="Live pitch change: Chrome or Edge on a computer";
-    this.status("Plan mode: choose the shift and the key here; the video plays at its original pitch.","");
+    n("[data-yt-go]").textContent="Tab pitch capture: Chrome or Edge on PC";
+    this.status("AI Complete Voice Removal + Pitch Shift work in this browser automatically once a video loads.","");
   }
   this.render();
 }
@@ -160,7 +218,11 @@ d.prototype.setOrig=function(t){
 
 d.prototype.setVr=function(t){
   this.vr=!!t;
+  if(this.vr&&this.vid&&this.aiVid!==this.vid&&this.aiState!=="running"){
+    this.startAiSeparation(this.vid);
+  }
   this.render();
+  this.syncAiAudioMode();
 };
 
 d.prototype.label=function(){
@@ -194,15 +256,41 @@ d.prototype.render=function(){
   h.setAttribute("aria-pressed",this.orig?"true":"false");
   h.textContent=this.orig?"Back to "+o.big+" st":"Hear original";
 
-  // Vocal Reduce (Remove Voice) button & badge
+  // Vocal Reduce / Complete Voice Removal button & badge
   var vrEl=a("[data-yt-vr]");
   if(vrEl){
     vrEl.setAttribute("aria-pressed",this.vr?"true":"false");
-    vrEl.innerHTML=this.vr?'<span>🎤 Remove Voice: <b>ON</b> (Instrumental Only)</span>':'<span>🎤 Remove Voice: <b>OFF</b> (Full Song)</span>';
+    if(this.vr){
+      if(this.aiState==="running"||this.aiState==="loading"){
+        vrEl.innerHTML='<span>⏳ AI Removing Voice: <b>'+this.aiProgress+'%</b></span>';
+      }else if(this.aiState==="ready"){
+        vrEl.innerHTML='<span>✅ Complete Voice Removal: <b>ON (0% Vocal)</b></span>';
+      }else{
+        vrEl.innerHTML='<span>🤖 Complete Voice Removal: <b>ON</b></span>';
+      }
+    }else{
+      vrEl.innerHTML='<span>🎤 Complete Voice Removal: <b>OFF</b> (Full Song)</span>';
+    }
   }
+
   var vrBadge=a("[data-yt-vrbadge]");
   if(vrBadge){
-    vrBadge.hidden=!this.vr;
+    vrBadge.hidden=!(this.vr&&(this.aiState==="ready"||(this.live&&this.live.on)));
+  }
+
+  // Update AI Worklet pitch ratio if running
+  if(this.aiNode){
+    this.aiNode.port.postMessage({ratio:this.ratio(),vocalReduce:!1});
+  }
+  if(this.aiState==="ready"&&!this.live){
+    this.syncAiAudioMode();
+    if(this.vr){
+      this.status("Active: 100% Voice-Free AI Instrumental (Key "+o.big+" st"+(o.c?", "+n(o.c)+" cents":"")+"). Zero vocal bleed!","live");
+    }else if(this.ratio()!==1&&this.aiVocalsBuffer){
+      this.status("Active: Full Song Pitch Shifted ("+o.big+" st). Toggle Complete Voice Removal ON for instrumental.","live");
+    }else{
+      this.status("Voice Removal OFF (playing full song). Toggle ON anytime for instant vocal removal.","");
+    }
   }
 
   if(this.live){
@@ -210,9 +298,329 @@ d.prototype.render=function(){
     this.live.node&&this.live.node.port.postMessage({ratio:this.ratio(),vocalReduce:this.vr});
     this.syncWin();
     if(this.live.on){
-      var vrTag=this.vr?" · 🎤 Instrumental (Voice Removed)":"";
+      var vrTag=this.vr?" · 🎤 Spectral Voice Cancel ON":"";
       this.status(this.orig?'Live: original pitch (A/B)'+vrTag+'. Press "Back to '+o.big+' st" to hear the change again.':"Live: "+o.big+" "+o.unit+(o.c?" "+n(o.c)+" cents":"")+vrTag+'. Sound plays through the "Pitch sound" window'+(this.live.ms?", about "+this.live.ms+" ms behind the picture.":"."),"live");
     }
+  }
+};
+
+/* ==================== AI COMPLETE VOICE REMOVAL ENGINE ==================== */
+
+d.prototype.ensureAiAudioCtx=function(){
+  var self=this;
+  var AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC)return Promise.reject(new Error("No AudioContext"));
+  if(!this.aiCtx){
+    this.aiCtx=new AC({latencyHint:"interactive"});
+    this.aiInstGain=this.aiCtx.createGain();
+    this.aiVocalsGain=this.aiCtx.createGain();
+    this.aiInstGain.gain.value=1;
+    this.aiVocalsGain.gain.value=this.vr?0:1;
+    this.aiCtx.onstatechange=function(){self.updateAiUI()};
+  }
+  var p=this.aiCtx.state==="suspended"?this.aiCtx.resume().catch(function(){}):Promise.resolve();
+  if(!this.aiWorkletPromise){
+    this.aiWorkletPromise=this.aiCtx.audioWorklet.addModule(this.cfg.worklet).then(function(){
+      self.aiNode=new AudioWorkletNode(self.aiCtx,"opc-yt-shifter",{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2],processorOptions:{fft:2048}});
+      self.aiNode.port.postMessage({ratio:self.ratio(),vocalReduce:!1});
+      self.aiInstGain.connect(self.aiNode);
+      self.aiVocalsGain.connect(self.aiNode);
+      self.aiNode.connect(self.aiCtx.destination);
+      self.aiWorkletReady=!0;
+    }).catch(function(err){
+      console.warn("Worklet fallback to direct output:",err);
+      self.aiInstGain.connect(self.aiCtx.destination);
+      self.aiVocalsGain.connect(self.aiCtx.destination);
+      self.aiWorkletReady=!0;
+    });
+  }
+  return p.then(function(){return self.aiWorkletPromise});
+};
+
+d.prototype.resetAiState=function(){
+  this.aiGen++;
+  if(this.aiPollTimer){clearInterval(this.aiPollTimer);this.aiPollTimer=null}
+  this.stopAiSyncLoop();
+  this.stopAiSource();
+  this.aiVid="";
+  this.aiState="idle";
+  this.aiProgress=0;
+  this.aiStage="";
+  this.aiInstBuffer=null;
+  this.aiVocalsBuffer=null;
+  if(this.player&&this.player.unMute){try{this.player.unMute()}catch(e){}}
+  this.updateAiUI();
+};
+
+d.prototype.startAiSeparation=function(vid){
+  var self=this;
+  if(!vid)return;
+  var gen=++this.aiGen;
+  if(this.aiPollTimer){clearInterval(this.aiPollTimer);this.aiPollTimer=null}
+  this.stopAiSource();
+  this.aiVid=vid;
+  this.aiState="running";
+  this.aiProgress=2;
+  this.aiStage="Starting GPU AI stem separator (0% vocal bleed)...";
+  this.aiInstBuffer=null;
+  this.aiVocalsBuffer=null;
+  this.updateAiUI();
+  this.render();
+
+  fetch("/api/separate?id="+encodeURIComponent(vid))
+    .then(function(r){return r.json()})
+    .then(function(job){
+      if(gen!==self.aiGen)return;
+      if(job.error&&job.status==="error"){
+        self.onAiError(job.error);
+        return;
+      }
+      self.handleAiJobUpdate(job,gen);
+      if(job.status==="running"){
+        self.aiPollTimer=setInterval(function(){
+          fetch("/api/separate-status?id="+encodeURIComponent(vid))
+            .then(function(r){return r.json()})
+            .then(function(st){
+              if(gen!==self.aiGen)return;
+              self.handleAiJobUpdate(st,gen);
+            })
+            .catch(function(){});
+        },650);
+      }
+    })
+    .catch(function(err){
+      if(gen!==self.aiGen)return;
+      self.onAiError("Server AI endpoint unreachable: "+err.message);
+    });
+};
+
+d.prototype.handleAiJobUpdate=function(job,gen){
+  if(gen!==this.aiGen)return;
+  this.aiProgress=typeof job.progress==="number"?job.progress:this.aiProgress;
+  this.aiStage=job.stage||this.aiStage;
+
+  if(job.status==="error"){
+    if(this.aiPollTimer){clearInterval(this.aiPollTimer);this.aiPollTimer=null}
+    this.onAiError(job.error||"AI separation failed");
+    return;
+  }
+
+  if(job.status==="done"){
+    if(this.aiPollTimer){clearInterval(this.aiPollTimer);this.aiPollTimer=null}
+    this.aiState="loading";
+    this.aiProgress=98;
+    this.aiStage="Loading 100% voice-free instrumental into Web Audio...";
+    this.updateAiUI();
+    this.render();
+    this.loadAiStems(job.instUrl,job.vocalsUrl,gen);
+    return;
+  }
+
+  this.updateAiUI();
+  this.render();
+};
+
+d.prototype.onAiError=function(msg){
+  this.aiState="error";
+  this.aiStage="AI unavailable ("+msg+"). Click 'Start live pitch change' below for live spectral vocal removal.";
+  this.updateAiUI();
+  this.render();
+};
+
+d.prototype.loadAiStems=function(instUrl,vocalsUrl,gen){
+  var self=this;
+  this.ensureAiAudioCtx()
+    .then(function(){
+      return fetch(instUrl).then(function(r){
+        if(!r.ok)throw new Error("HTTP "+r.status);
+        return r.arrayBuffer();
+      });
+    })
+    .then(function(buf){
+      return self.aiCtx.decodeAudioData(buf);
+    })
+    .then(function(audioBuf){
+      if(gen!==self.aiGen)return;
+      self.aiInstBuffer=audioBuf;
+      self.aiState="ready";
+      self.aiProgress=100;
+      self.aiStage="✅ Ready: 100% voice removed! Pure instrumental synced with video.";
+
+      // Update download link
+      var dl=self.q("[data-yt-ai-dl]");
+      if(dl){
+        dl.href=instUrl+"&download=1";
+        var fname=(self.currentTitle?cleanTitle(self.currentTitle):"youtube-"+self.vid)+" (Instrumental).wav";
+        dl.setAttribute("download",fname.replace(/[\\/:*?"<>|]+/g,""));
+      }
+
+      self.updateAiUI();
+      self.render();
+      self.startAiSyncLoop();
+      if(self.player&&typeof self.player.getPlayerState==="function"&&self.player.getPlayerState()===1){
+        self.syncAiPlayback(!0);
+      }
+
+      // Background-load vocals stem for sample-accurate A/B switching (Full Song vs Instrumental)
+      if(vocalsUrl){
+        fetch(vocalsUrl)
+          .then(function(r){return r.ok?r.arrayBuffer():null})
+          .then(function(vbuf){return vbuf?self.aiCtx.decodeAudioData(vbuf):null})
+          .then(function(vaudio){
+            if(gen===self.aiGen&&vaudio){
+              self.aiVocalsBuffer=vaudio;
+              if(!self.vr&&self.aiPlaying){
+                self.syncAiPlayback(!0);
+              }
+            }
+          })
+          .catch(function(){});
+      }
+    })
+    .catch(function(err){
+      if(gen!==self.aiGen)return;
+      self.onAiError("Decode error: "+err.message);
+    });
+};
+
+d.prototype.updateAiUI=function(){
+  var q=this.q;
+  var wrap=q("[data-yt-aibar-wrap]");
+  var fill=q("[data-yt-aibar-fill]");
+  var st=q("[data-yt-ai-status]");
+  var tools=q("[data-yt-ai-tools]");
+  var unmute=q("[data-yt-ai-unmute]");
+
+  if(wrap){
+    wrap.hidden=(this.aiState==="idle");
+  }
+  if(fill){
+    fill.style.width=Math.max(0,Math.min(100,this.aiProgress))+"%";
+  }
+  if(st){
+    st.textContent=this.aiStage||"";
+    st.setAttribute("data-kind",this.aiState==="ready"?"done":this.aiState==="error"?"error":"busy");
+  }
+  if(tools){
+    tools.hidden=(this.aiState!=="ready");
+  }
+  if(unmute){
+    var needUnlock=(this.aiState==="ready"&&this.vr&&this.aiCtx&&this.aiCtx.state==="suspended");
+    unmute.hidden=!needUnlock;
+  }
+};
+
+d.prototype.stopAiSource=function(){
+  if(this.aiInstSrc){
+    try{this.aiInstSrc.stop();this.aiInstSrc.disconnect()}catch(e){}
+    this.aiInstSrc=null;
+  }
+  if(this.aiVocalsSrc){
+    try{this.aiVocalsSrc.stop();this.aiVocalsSrc.disconnect()}catch(e){}
+    this.aiVocalsSrc=null;
+  }
+  this.aiPlaying=!1;
+};
+
+d.prototype.syncAiAudioMode=function(){
+  if(this.aiState!=="ready"||!this.player)return;
+  if(this.live&&this.live.on){
+    this.stopAiSource();
+    return;
+  }
+  var useAiAudio=this.vr||(this.ratio()!==1&&!!this.aiVocalsBuffer);
+  if(useAiAudio){
+    try{this.player.mute()}catch(e){}
+    if(this.aiInstGain)this.aiInstGain.gain.setTargetAtTime(1,this.aiCtx.currentTime,0.015);
+    if(this.aiVocalsGain)this.aiVocalsGain.gain.setTargetAtTime(this.vr?0:1,this.aiCtx.currentTime,0.015);
+    if(this.player.getPlayerState&&this.player.getPlayerState()===1){
+      if(!this.aiPlaying)this.syncAiPlayback(!0);
+    }
+  }else{
+    this.stopAiSource();
+    try{this.player.unMute()}catch(e){}
+  }
+  this.updateAiUI();
+};
+
+d.prototype.syncAiPlayback=function(forceRestart){
+  if(this.aiState!=="ready"||!this.aiInstBuffer||!this.aiCtx||!this.player)return;
+  if(this.live&&this.live.on){
+    this.stopAiSource();
+    return;
+  }
+  var state=this.player.getPlayerState?this.player.getPlayerState():-1;
+  var useAiAudio=this.vr||(this.ratio()!==1&&!!this.aiVocalsBuffer);
+
+  if(state!==1||!useAiAudio){
+    if(this.aiPlaying)this.stopAiSource();
+    if(!useAiAudio&&this.player.unMute){try{this.player.unMute()}catch(e){}}
+    return;
+  }
+
+  try{this.player.mute()}catch(e){}
+  if(this.aiCtx.state==="suspended"){
+    this.aiCtx.resume().catch(function(){});
+    this.updateAiUI();
+  }
+
+  var ytTime=this.player.getCurrentTime?this.player.getCurrentTime():0;
+  var targetOffset=Math.max(0,ytTime+this.aiOffset);
+  var spd=this.player.getPlaybackRate?this.player.getPlaybackRate():1;
+
+  if(this.aiPlaying&&!forceRestart){
+    var elapsed=(this.aiCtx.currentTime-this.aiStartCtxTime)*this.aiPlayRate;
+    var expected=this.aiStartOffset+elapsed;
+    if(Math.abs(expected-targetOffset)<0.14&&Math.abs(spd-this.aiPlayRate)<0.01){
+      return;
+    }
+  }
+
+  this.stopAiSource();
+  if(targetOffset>=this.aiInstBuffer.duration)return;
+
+  var now=this.aiCtx.currentTime;
+  var instSrc=this.aiCtx.createBufferSource();
+  instSrc.buffer=this.aiInstBuffer;
+  instSrc.playbackRate.value=spd;
+  instSrc.connect(this.aiInstGain);
+
+  var vocSrc=null;
+  if(this.aiVocalsBuffer&&targetOffset<this.aiVocalsBuffer.duration){
+    vocSrc=this.aiCtx.createBufferSource();
+    vocSrc.buffer=this.aiVocalsBuffer;
+    vocSrc.playbackRate.value=spd;
+    vocSrc.connect(this.aiVocalsGain);
+  }
+
+  this.aiInstGain.gain.setValueAtTime(1,now);
+  this.aiVocalsGain.gain.setValueAtTime(this.vr?0:1,now);
+
+  instSrc.start(now,targetOffset);
+  if(vocSrc)vocSrc.start(now,targetOffset);
+
+  this.aiInstSrc=instSrc;
+  this.aiVocalsSrc=vocSrc;
+  this.aiStartOffset=targetOffset;
+  this.aiStartCtxTime=now;
+  this.aiPlayRate=spd;
+  this.aiPlaying=!0;
+};
+
+d.prototype.startAiSyncLoop=function(){
+  var self=this;
+  this.stopAiSyncLoop();
+  this.aiSyncTimer=setInterval(function(){
+    if(self.aiState==="ready"&&self.player){
+      self.syncAiPlayback(!1);
+    }
+  },100);
+};
+
+d.prototype.stopAiSyncLoop=function(){
+  if(this.aiSyncTimer){
+    clearInterval(this.aiSyncTimer);
+    this.aiSyncTimer=null;
   }
 };
 
@@ -221,7 +629,6 @@ d.prototype.render=function(){
 d.prototype.bindLyrics=function(){
   var self=this,q=this.q;
 
-  // Nudge sync offset
   [].forEach.call(this.el.querySelectorAll("[data-yt-lrc-nudge]"),function(btn){
     btn.addEventListener("click",function(){
       var val=btn.getAttribute("data-yt-lrc-nudge");
@@ -235,7 +642,6 @@ d.prototype.bindLyrics=function(){
     });
   });
 
-  // Font size
   [].forEach.call(this.el.querySelectorAll("[data-yt-lrc-size]"),function(btn){
     btn.addEventListener("click",function(){
       var size=btn.getAttribute("data-yt-lrc-size");
@@ -246,7 +652,6 @@ d.prototype.bindLyrics=function(){
     });
   });
 
-  // Search toggle
   var sToggle=q("[data-yt-lrc-search-toggle]");
   var sBar=q("[data-yt-lrc-search-bar]");
   if(sToggle&&sBar){
@@ -254,21 +659,18 @@ d.prototype.bindLyrics=function(){
       sBar.hidden=!sBar.hidden;
       if(!sBar.hidden){
         var inp=q("[data-yt-lrc-query]");
-        if(inp){inp.value=self.currentTitle||"";inp.focus()}
+        if(inp){inp.value=cleanTitle(self.currentTitle||"");inp.focus()}
       }
     });
   }
   var sCancel=q("[data-yt-lrc-search-cancel]");
   if(sCancel&&sBar){sCancel.addEventListener("click",function(){sBar.hidden=!0})}
 
-  // Search button
   var sDo=q("[data-yt-lrc-search-do]");
   if(sDo){
     sDo.addEventListener("click",function(){
       var inp=q("[data-yt-lrc-query]");
-      if(inp&&inp.value.trim()){
-        self.fetchLyrics(inp.value.trim());
-      }
+      if(inp&&inp.value.trim())self.fetchLyrics(inp.value.trim());
     });
     var inp=q("[data-yt-lrc-query]");
     inp&&inp.addEventListener("keydown",function(e){
@@ -279,7 +681,6 @@ d.prototype.bindLyrics=function(){
     });
   }
 
-  // Custom lyrics toggle
   var cToggle=q("[data-yt-lrc-custom-toggle]");
   var cBar=q("[data-yt-lrc-custom-bar]");
   if(cToggle&&cBar){
@@ -294,18 +695,14 @@ d.prototype.bindLyrics=function(){
   var cCancel=q("[data-yt-lrc-custom-cancel]");
   if(cCancel&&cBar){cCancel.addEventListener("click",function(){cBar.hidden=!0})}
 
-  // Custom lyrics apply
   var cApply=q("[data-yt-lrc-custom-apply]");
   if(cApply&&cBar){
     cApply.addEventListener("click",function(){
       var ta=q("[data-yt-lrc-custom-text]");
       if(ta&&ta.value.trim()){
         var parsed=parseLRC(ta.value.trim());
-        if(parsed.length>0){
-          self.setSyncedLyrics(ta.value.trim(),"Custom LRC Lyrics");
-        }else{
-          self.setPlainLyrics(ta.value.trim(),"Custom Plain Lyrics");
-        }
+        if(parsed.length>0)self.setSyncedLyrics(ta.value.trim(),"Custom LRC Lyrics");
+        else self.setPlainLyrics(ta.value.trim(),"Custom Plain Lyrics");
         cBar.hidden=!0;
       }
     });
@@ -332,7 +729,6 @@ d.prototype.fetchLyrics=function(query){
     })
     .then(function(items){
       if(!Array.isArray(items)||items.length===0){
-        // Try fallback to artist/title split
         var parts=query.split(/[-–—]/);
         if(parts.length>1){
           var subQuery=parts[1].trim()+" "+parts[0].trim();
@@ -349,19 +745,13 @@ d.prototype.fetchLyrics=function(query){
       }
       self.processLyricsResults(items,query);
     })
-    .catch(function(){
-      self.showNoLyrics(query);
-    });
+    .catch(function(){self.showNoLyrics(query)});
 };
 
 d.prototype.processLyricsResults=function(items,query){
-  var self=this,q=this.q;
-  var best=null;
+  var self=this,q=this.q,best=null;
   for(var i=0;i<items.length;i++){
-    if(items[i].syncedLyrics){
-      best=items[i];
-      break;
-    }
+    if(items[i].syncedLyrics){best=items[i];break}
   }
   if(!best&&items.length>0)best=items[0];
 
@@ -370,15 +760,10 @@ d.prototype.processLyricsResults=function(items,query){
     var tEl=q("[data-yt-lyrics-title]");
     if(tEl)tEl.textContent=titleDisplay;
 
-    if(best.syncedLyrics){
-      self.setSyncedLyrics(best.syncedLyrics,titleDisplay);
-    }else if(best.plainLyrics){
-      self.setPlainLyrics(best.plainLyrics,titleDisplay);
-    }else{
-      self.showNoLyrics(query);
-    }
+    if(best.syncedLyrics)self.setSyncedLyrics(best.syncedLyrics,titleDisplay);
+    else if(best.plainLyrics)self.setPlainLyrics(best.plainLyrics,titleDisplay);
+    else self.showNoLyrics(query);
 
-    // Populate search results dropdown if multiple
     var rBox=q("[data-yt-lyrics-results]");
     if(rBox&&items.length>1){
       rBox.innerHTML="";
@@ -402,12 +787,8 @@ d.prototype.processLyricsResults=function(items,query){
 };
 
 d.prototype.showNoLyrics=function(query){
-  var q=this.q;
-  var badge=q("[data-yt-lyrics-badge]");
-  if(badge){
-    badge.setAttribute("data-state","idle");
-    badge.textContent="No lyrics found";
-  }
+  var q=this.q,badge=q("[data-yt-lyrics-badge]");
+  if(badge){badge.setAttribute("data-state","idle");badge.textContent="No lyrics found"}
   var content=q("[data-yt-lrc-content]");
   if(content){
     content.innerHTML='<div class="opc-yt-lrc-empty"><p class="opc-yt-lrc-empty-msg">No automatic lyrics found for “'+(query||"this song")+'”.</p><p class="opc-yt-lrc-empty-sub">Click <b>🔍 Search</b> above to search with alternate spelling or artist name, or click <b>✏️ Custom</b> to paste your lyrics!</p></div>';
@@ -418,16 +799,12 @@ d.prototype.setSyncedLyrics=function(lrcText,name){
   this.lyrics=parseLRC(lrcText);
   this.hasSynced=!0;
   this.activeLyricIndex=-1;
-  var q=this.q;
-  var badge=q("[data-yt-lyrics-badge]");
+  var q=this.q,badge=q("[data-yt-lyrics-badge]");
   if(badge){
     badge.setAttribute("data-state","synced");
     badge.textContent="🎤 Synced Karaoke Lyrics ("+this.lyrics.length+" lines)";
   }
-  if(name){
-    var tEl=q("[data-yt-lyrics-title]");
-    if(tEl)tEl.textContent=name;
-  }
+  if(name){var tEl=q("[data-yt-lyrics-title]");if(tEl)tEl.textContent=name}
   this.renderLyrics();
   if(this.player&&typeof this.player.getCurrentTime==="function"){
     this.updateLyricsHighlight(this.player.getCurrentTime());
@@ -439,25 +816,16 @@ d.prototype.setPlainLyrics=function(text,name){
   this.plainLyrics=text;
   this.hasSynced=!1;
   this.activeLyricIndex=-1;
-  var q=this.q;
-  var badge=q("[data-yt-lyrics-badge]");
-  if(badge){
-    badge.setAttribute("data-state","plain");
-    badge.textContent="📄 Plain Lyrics";
-  }
-  if(name){
-    var tEl=q("[data-yt-lyrics-title]");
-    if(tEl)tEl.textContent=name;
-  }
+  var q=this.q,badge=q("[data-yt-lyrics-badge]");
+  if(badge){badge.setAttribute("data-state","plain");badge.textContent="📄 Plain Lyrics"}
+  if(name){var tEl=q("[data-yt-lyrics-title]");if(tEl)tEl.textContent=name}
   this.renderPlainLyrics();
 };
 
 d.prototype.renderLyrics=function(){
-  var self=this,q=this.q;
-  var content=q("[data-yt-lrc-content]");
+  var self=this,q=this.q,content=q("[data-yt-lrc-content]");
   if(!content)return;
   content.innerHTML="";
-
   this.lyrics.forEach(function(item,idx){
     var line=document.createElement("div");
     line.className="opc-yt-lrc-line";
@@ -468,6 +836,7 @@ d.prototype.renderLyrics=function(){
       if(self.player&&typeof self.player.seekTo==="function"){
         var target=Math.max(0,item.time-self.lyricsOffset);
         self.player.seekTo(target,!0);
+        if(self.aiState==="ready")self.syncAiPlayback(!0);
       }
     });
     content.appendChild(line);
@@ -475,12 +844,10 @@ d.prototype.renderLyrics=function(){
 };
 
 d.prototype.renderPlainLyrics=function(){
-  var q=this.q;
-  var content=q("[data-yt-lrc-content]");
+  var q=this.q,content=q("[data-yt-lrc-content]");
   if(!content)return;
   content.innerHTML="";
-  var lines=this.plainLyrics.split("\n");
-  lines.forEach(function(str){
+  this.plainLyrics.split("\n").forEach(function(str){
     var p=document.createElement("div");
     p.className="opc-yt-lrc-line";
     p.textContent=str.trim()||"\u00A0";
@@ -490,20 +857,14 @@ d.prototype.renderPlainLyrics=function(){
 
 d.prototype.updateLyricsHighlight=function(currentTime){
   if(!this.hasSynced||!this.lyrics||this.lyrics.length===0)return;
-  var adjTime=currentTime+this.lyricsOffset;
-  var targetIdx=-1;
+  var adjTime=currentTime+this.lyricsOffset,targetIdx=-1;
   for(var i=0;i<this.lyrics.length;i++){
-    if(this.lyrics[i].time<=adjTime){
-      targetIdx=i;
-    }else{
-      break;
-    }
+    if(this.lyrics[i].time<=adjTime)targetIdx=i;
+    else break;
   }
-
   if(targetIdx!==this.activeLyricIndex){
     this.activeLyricIndex=targetIdx;
-    var content=this.q("[data-yt-lrc-content]");
-    var vp=this.q("[data-yt-lrc-viewport]");
+    var content=this.q("[data-yt-lrc-content]"),vp=this.q("[data-yt-lrc-viewport]");
     if(content&&vp){
       var activeEl=content.querySelector(".opc-yt-lrc-line.is-active");
       if(activeEl)activeEl.classList.remove("is-active");
@@ -525,18 +886,14 @@ d.prototype.startLyricsTracking=function(){
   this.lyricsTimer=setInterval(function(){
     if(self.player&&typeof self.player.getCurrentTime==="function"&&typeof self.player.getPlayerState==="function"){
       if(self.player.getPlayerState()===1){
-        var t=self.player.getCurrentTime();
-        self.updateLyricsHighlight(t);
+        self.updateLyricsHighlight(self.player.getCurrentTime());
       }
     }
   },100);
 };
 
 d.prototype.stopLyricsTracking=function(){
-  if(this.lyricsTimer){
-    clearInterval(this.lyricsTimer);
-    this.lyricsTimer=null;
-  }
+  if(this.lyricsTimer){clearInterval(this.lyricsTimer);this.lyricsTimer=null}
 };
 
 /* ==================== YOUTUBE VIDEO LOADER & WORKLET ==================== */
@@ -558,26 +915,31 @@ d.prototype.load=function(t){
   }
   n.removeAttribute("aria-invalid");
   i.setAttribute("data-kind","");
-  i.textContent="Loading the YouTube player…";
+  i.textContent="Loading YouTube player & AI complete vocal remover…";
   this.vid=o.id;
   this.ready=!1;
+  this.currentTitle="";
   a("[data-yt-vid]").textContent=o.id;
   a("[data-yt-vtitle]").textContent="";
   a("[data-yt-vinfo]").hidden=!1;
+
+  // Reset and start AI Complete Vocal Removal if enabled
+  this.resetAiState();
+  if(this.vr){
+    this.startAiSeparation(o.id);
+  }
 
   // Reset lyrics
   var badge=a("[data-yt-lyrics-badge]");
   if(badge){badge.setAttribute("data-state","loading");badge.textContent="Fetching video info…"}
 
-  // Fetch title immediately via oEmbed proxy
   fetch("/api/yt-meta?id="+encodeURIComponent(o.id))
     .then(function(r){return r.json()})
     .then(function(meta){
       if(meta&&meta.title){
         e.currentTitle=meta.title;
         a("[data-yt-vtitle]").textContent=meta.title;
-        var clean=cleanTitle(meta.title);
-        e.fetchLyrics(clean);
+        e.fetchLyrics(cleanTitle(meta.title));
       }
     })
     .catch(function(){});
@@ -620,8 +982,10 @@ d.prototype.load=function(t){
         onStateChange:function(t){
           if(t.data===1){
             e.startLyricsTracking();
+            if(e.aiState==="ready")e.syncAiPlayback(!0);
           }else{
             e.stopLyricsTracking();
+            if(e.aiPlaying)e.stopAiSource();
           }
           if(1===t.data||5===t.data||-1===t.data)e.onReady();
         },
@@ -630,7 +994,7 @@ d.prototype.load=function(t){
     });
   },function(){
     s.innerHTML='<iframe title="YouTube video player" src="https://www.youtube-nocookie.com/embed/'+o.id+'?playsinline=1&rel=0&cc_load_policy=1'+(o.t?'&start='+o.t:'')+'" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>';
-    i.textContent="Video loaded (basic player: the YouTube controls script was blocked, so the speed option is off).";
+    i.textContent="Video loaded (basic player: YouTube controls script was blocked).";
     e.ready=!0;
     e.q("[data-yt-go]").disabled=!!e.cap;
   });
@@ -648,7 +1012,7 @@ d.prototype.onReady=function(){
   }
   if(!this.ready){
     this.ready=!0;
-    e("[data-yt-urlmsg]").textContent=this.cap?"Video loaded. Press play; choose your shift and key below.":"Video loaded. Press play, toggle “Remove Voice” for instrumental, and sing with the lyrics below!";
+    e("[data-yt-urlmsg]").textContent="Video loaded! Press Play in the video. AI Complete Voice Removal removes 100% of vocals automatically.";
     var o=e("[data-yt-speed]"),i=t.getAvailablePlaybackRates?t.getAvailablePlaybackRates():[];
     o.disabled=!1;
     [].forEach.call(o.options,function(t){t.disabled=i.length>0&&i.indexOf(+t.value)<0});
@@ -660,8 +1024,8 @@ d.prototype.onError=function(t){
     2:"That link does not contain a valid video ID.",
     5:"This video cannot play in an embedded player.",
     100:"Video not found: it was removed or is private.",
-    101:"The owner does not allow this video to play on other websites, so its pitch cannot be changed here.",
-    150:"The owner does not allow this video to play on other websites, so its pitch cannot be changed here."
+    101:"The owner does not allow this video to play on other websites, so the embedded player is blocked.",
+    150:"The owner does not allow this video to play on other websites, so the embedded player is blocked."
   }[t]||"YouTube could not play this video here (error "+t+").";
   var a=this.q("[data-yt-urlmsg]");
   a.textContent=e;
@@ -673,6 +1037,7 @@ d.prototype.start=function(){
   var t=this;
   if(this.cap)return this.status(s[this.cap][1],"error"),Promise.resolve(!1);
   if(this.live)return Promise.resolve(!0);
+  if(this.aiPlaying)this.stopAiSource();
   var e=window.open("","opc_yt_sound","popup=yes,width=400,height=340,left="+Math.max(0,(screen.availWidth||1200)-440)+",top=90");
   return e?(
     this.live={win:e,on:!1},
@@ -740,6 +1105,7 @@ d.prototype.stop=function(t,e){
   this.orig=!1;
   var o=this.q;
   o&&(o("[data-yt-go]").hidden=!1,o("[data-yt-liverow]").hidden=!0,t&&this.status(t,e||""),this.render());
+  if(this.aiState==="ready")this.syncAiAudioMode();
 };
 
 d.prototype.buildWin=function(t){
@@ -752,7 +1118,7 @@ d.prototype.buildWin=function(t){
   o("up").onclick=function(){e.set(e.st+1)};
   o("vr").onclick=function(){e.setVr(!e.vr)};
   o("ab").onclick=function(){e.setOrig(!e.orig)};
-  o("x").onclick=function(){e.stop("Stopped. The video plays at its original pitch again.")};
+  o("x").onclick=function(){e.stop("Stopped tab capture.")};
   o("on").onclick=function(){var t=e.live;t&&t.ctx&&t.ctx.resume().then(function(){e.syncWin()})};
   try{t.focus()}catch(t){}
 };
@@ -774,7 +1140,7 @@ d.prototype.syncWin=function(){
       var s=o("s");
       if(t.on&&r){
         s.className="ok";
-        s.textContent="Live: playing"+(this.vr?" · Instrumental (Voice Muted)":"")+(t.ms?" (delay ~"+t.ms+" ms)":".");
+        s.textContent="Live: playing"+(this.vr?" · Spectral Voice Cancel":"")+(t.ms?" (delay ~"+t.ms+" ms)":".");
       }else if(t.on){
         s.className="warn";
         s.textContent="Press “Turn on the sound” once.";

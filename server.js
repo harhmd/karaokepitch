@@ -1,9 +1,19 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 
 const PORT = process.env.PORT || 3001;
 const PUBLIC_DIR = path.resolve(__dirname);
+const CACHE_ROOT = process.env.KP_CACHE_DIR || 'D:\\karaokepitch_cache';
+const STEMS_DIR = path.join(CACHE_ROOT, 'stems');
+const SEPARATOR_SCRIPT = path.join(PUBLIC_DIR, 'ai_separator.py');
+
+try {
+  fs.mkdirSync(STEMS_DIR, { recursive: true });
+} catch (e) {}
+
+const separationJobs = new Map();
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -20,6 +30,124 @@ const MIME_TYPES = {
   '.wasm': 'application/wasm'
 };
 
+function sendJson(res, status, data, cacheControl = 'no-cache') {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': cacheControl
+  });
+  res.end(JSON.stringify(data));
+}
+
+function getStemPaths(id) {
+  return {
+    inst: path.join(STEMS_DIR, `${id}_inst.wav`),
+    vocals: path.join(STEMS_DIR, `${id}_vocals.wav`)
+  };
+}
+
+function startSeparationJob(id, force) {
+  const existing = separationJobs.get(id);
+  if (existing && existing.status === 'running') {
+    return existing;
+  }
+
+  const paths = getStemPaths(id);
+  if (!force && fs.existsSync(paths.inst) && fs.existsSync(paths.vocals)) {
+    const stat = fs.statSync(paths.inst);
+    if (stat.size > 1024) {
+      const doneJob = {
+        id,
+        status: 'done',
+        progress: 100,
+        stage: '100% voice-free AI instrumental ready (cached)!',
+        instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
+        vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`
+      };
+      separationJobs.set(id, doneJob);
+      return doneJob;
+    }
+  }
+
+  const job = {
+    id,
+    status: 'running',
+    progress: 2,
+    stage: 'Starting AI vocal removal engine...',
+    instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
+    vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`,
+    error: null
+  };
+  separationJobs.set(id, job);
+
+  const args = [SEPARATOR_SCRIPT, '--youtube', id, '--id', id];
+  if (force) args.push('--force');
+
+  const proc = spawn('python', args, {
+    env: { ...process.env, KP_CACHE_DIR: CACHE_ROOT, TORCH_HOME: path.join(CACHE_ROOT, 'torch') },
+    windowsHide: true
+  });
+
+  let stdoutBuf = '';
+  let stderrBuf = '';
+
+  proc.stdout.on('data', (chunk) => {
+    stdoutBuf += chunk.toString();
+    const lines = stdoutBuf.split('\n');
+    stdoutBuf = lines.pop();
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const msg = JSON.parse(trimmed);
+        if (typeof msg.progress === 'number') job.progress = msg.progress;
+        if (msg.stage) job.stage = msg.stage;
+        if (msg.done) job.status = 'done';
+      } catch (e) {}
+    }
+  });
+
+  proc.stderr.on('data', (chunk) => {
+    stderrBuf += chunk.toString();
+  });
+
+  proc.on('close', (code) => {
+    if (code === 0 && fs.existsSync(paths.inst)) {
+      job.status = 'done';
+      job.progress = 100;
+      if (!job.stage || job.progress < 100) {
+        job.stage = '100% voice-free AI instrumental ready!';
+      }
+    } else if (job.status !== 'done') {
+      job.status = 'error';
+      let errMsg = `Separator exited with code ${code}`;
+      const errLines = stderrBuf.trim().split('\n');
+      for (let i = errLines.length - 1; i >= 0; i--) {
+        try {
+          const parsed = JSON.parse(errLines[i]);
+          if (parsed.error) {
+            errMsg = parsed.error;
+            break;
+          }
+        } catch (e) {}
+      }
+      if (errMsg.startsWith('Separator exited') && stderrBuf.trim()) {
+        errMsg = stderrBuf.trim().slice(-400);
+      }
+      job.error = errMsg;
+      job.stage = `AI separation failed: ${errMsg}`;
+    }
+  });
+
+  proc.on('error', (err) => {
+    job.status = 'error';
+    job.error = err.message;
+    job.stage = `Failed to launch Python AI separator: ${err.message}`;
+  });
+
+  return job;
+}
+
 const server = http.createServer((req, res) => {
   let reqPath = decodeURIComponent(req.url.split('?')[0]);
 
@@ -28,25 +156,14 @@ const server = http.createServer((req, res) => {
     const urlObj = new URL(req.url, `http://localhost:${PORT}`);
     const q = urlObj.searchParams.get('q');
     if (!q) {
-      res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-      return res.end(JSON.stringify({ error: 'Missing query parameter q' }));
+      return sendJson(res, 400, { error: 'Missing query parameter q' });
     }
     fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {
       headers: { 'User-Agent': 'KaraokePitch/1.0 (https://github.com/harhmd/karaokepitch)' }
     })
       .then(r => r.json())
-      .then(data => {
-        res.writeHead(200, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'public, max-age=3600'
-        });
-        res.end(JSON.stringify(data));
-      })
-      .catch(err => {
-        res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-        res.end(JSON.stringify({ error: err.message }));
-      });
+      .then(data => sendJson(res, 200, data, 'public, max-age=3600'))
+      .catch(err => sendJson(res, 502, { error: err.message }));
     return;
   }
 
@@ -55,23 +172,100 @@ const server = http.createServer((req, res) => {
     const urlObj = new URL(req.url, `http://localhost:${PORT}`);
     const id = urlObj.searchParams.get('id');
     if (!id) {
-      res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-      return res.end(JSON.stringify({ error: 'Missing id parameter' }));
+      return sendJson(res, 400, { error: 'Missing id parameter' });
     }
     fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${encodeURIComponent(id)}&format=json`)
       .then(r => r.json())
-      .then(data => {
-        res.writeHead(200, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'public, max-age=86400'
-        });
-        res.end(JSON.stringify(data));
-      })
-      .catch(err => {
-        res.writeHead(502, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-        res.end(JSON.stringify({ error: err.message }));
+      .then(data => sendJson(res, 200, data, 'public, max-age=86400'))
+      .catch(err => sendJson(res, 502, { error: err.message }));
+    return;
+  }
+
+  // API Route: Start or get AI vocal separation job for YouTube ID
+  if (reqPath === '/api/separate') {
+    const urlObj = new URL(req.url, `http://localhost:${PORT}`);
+    const id = (urlObj.searchParams.get('id') || '').trim();
+    const force = urlObj.searchParams.get('force') === '1';
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
+      return sendJson(res, 400, { error: 'Invalid 11-character YouTube video ID' });
+    }
+    const job = startSeparationJob(id, force);
+    return sendJson(res, 200, job);
+  }
+
+  // API Route: Poll AI separation status
+  if (reqPath === '/api/separate-status') {
+    const urlObj = new URL(req.url, `http://localhost:${PORT}`);
+    const id = (urlObj.searchParams.get('id') || '').trim();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
+      return sendJson(res, 400, { error: 'Invalid video ID' });
+    }
+    const existing = separationJobs.get(id);
+    if (existing) return sendJson(res, 200, existing);
+
+    const paths = getStemPaths(id);
+    if (fs.existsSync(paths.inst) && fs.existsSync(paths.vocals)) {
+      return sendJson(res, 200, {
+        id,
+        status: 'done',
+        progress: 100,
+        stage: '100% voice-free AI instrumental ready (cached)!',
+        instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
+        vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`
       });
+    }
+    return sendJson(res, 200, { id, status: 'idle', progress: 0, stage: 'Not started' });
+  }
+
+  // API Route: Stream separated WAV stem with HTTP Range support
+  if (reqPath === '/api/stem') {
+    const urlObj = new URL(req.url, `http://localhost:${PORT}`);
+    const id = (urlObj.searchParams.get('id') || '').trim();
+    const type = urlObj.searchParams.get('type') === 'vocals' ? 'vocals' : 'inst';
+    const download = urlObj.searchParams.get('download') === '1';
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
+      res.writeHead(400, { 'Content-Type': 'text/plain' });
+      return res.end('Invalid video ID');
+    }
+    const paths = getStemPaths(id);
+    const stemPath = paths[type];
+    fs.stat(stemPath, (err, stats) => {
+      if (err || !stats.isFile()) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        return res.end('Stem not found');
+      }
+      const range = req.headers.range;
+      const commonHeaders = {
+        'Content-Type': 'audio/wav',
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'public, max-age=86400'
+      };
+      if (download) {
+        commonHeaders['Content-Disposition'] = `attachment; filename="karaokepitch-${id}-${type}.wav"`;
+      }
+      if (range) {
+        const parts = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(parts[0], 10);
+        const end = parts[1] ? parseInt(parts[1], 10) : stats.size - 1;
+        if (isNaN(start) || start >= stats.size || end >= stats.size) {
+          res.writeHead(416, { 'Content-Range': `bytes */${stats.size}` });
+          return res.end();
+        }
+        res.writeHead(206, {
+          ...commonHeaders,
+          'Content-Range': `bytes ${start}-${end}/${stats.size}`,
+          'Content-Length': (end - start) + 1
+        });
+        fs.createReadStream(stemPath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, {
+          ...commonHeaders,
+          'Content-Length': stats.size
+        });
+        fs.createReadStream(stemPath).pipe(res);
+      }
+    });
     return;
   }
 

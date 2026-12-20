@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -69,7 +70,9 @@ def download_youtube_wav(video_id_or_url: str, out_wav: str):
             except OSError:
                 pass
 
-    cmd = [
+    node_exe = shutil.which("node")
+    js_rt = f"node:{node_exe}" if node_exe else "node"
+    base_cmd = [
         "yt-dlp",
         "--no-playlist",
         "--no-part",
@@ -77,38 +80,51 @@ def download_youtube_wav(video_id_or_url: str, out_wav: str):
         "--progress",
         "--socket-timeout", "15",
         "--retries", "2",
-        "--js-runtimes", "node",
+        "--js-runtimes", js_rt,
+        "--remote-components", "ejs:github",
         "--ffmpeg-location", ffmpeg_dir,
         "-f", "bestaudio/best",
         "-o", raw_base + ".%(ext)s",
-        url,
     ]
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
+    attempts = [
+        base_cmd + [url],
+        base_cmd + ["--extractor-args", "youtube:player_client=android_vr,tv,web", url],
+    ]
+
     last_pct = 5
     tail_lines = []
     pct_re = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
-    if proc.stdout:
-        for line in proc.stdout:
-            s = line.strip()
-            if s:
-                tail_lines.append(s)
-                if len(tail_lines) > 15:
-                    tail_lines.pop(0)
-            m = pct_re.search(s)
-            if m:
-                dl_pct = float(m.group(1))
-                mapped = 5 + int(min(100.0, dl_pct) * 0.12)  # 5% -> 17%
-                if mapped > last_pct:
-                    last_pct = mapped
-                    emit(mapped, f"Downloading YouTube audio... {int(dl_pct)}%")
-    rc = proc.wait()
+    rc = 1
+    for attempt_idx, cmd in enumerate(attempts):
+        if attempt_idx > 0:
+            emit(5, "Retrying YouTube download with alternate client...")
+            tail_lines = []
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        if proc.stdout:
+            for line in proc.stdout:
+                s = line.strip()
+                if s:
+                    tail_lines.append(s)
+                    if len(tail_lines) > 15:
+                        tail_lines.pop(0)
+                m = pct_re.search(s)
+                if m:
+                    dl_pct = float(m.group(1))
+                    mapped = 5 + int(min(100.0, dl_pct) * 0.12)  # 5% -> 17%
+                    if mapped > last_pct:
+                        last_pct = mapped
+                        emit(mapped, f"Downloading YouTube audio... {int(dl_pct)}%")
+        rc = proc.wait()
+        if rc == 0:
+            break
+
     if rc != 0:
         raise RuntimeError(f"yt-dlp failed: {' | '.join(tail_lines[-4:])}")
 

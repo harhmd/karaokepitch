@@ -44,7 +44,31 @@ function getStemPaths(id) {
   return {
     inst: path.join(STEMS_DIR, `${id}_inst.wav`),
     vocals: path.join(STEMS_DIR, `${id}_vocals.wav`),
+    drums: path.join(STEMS_DIR, `${id}_drums.wav`),
+    bass: path.join(STEMS_DIR, `${id}_bass.wav`),
+    other: path.join(STEMS_DIR, `${id}_other.wav`),
     orig: path.join(STEMS_DIR, `${id}_orig.wav`)
+  };
+}
+
+function areStemsCached(paths) {
+  return ['inst', 'vocals', 'drums', 'bass', 'other'].every((k) => {
+    try {
+      return fs.existsSync(paths[k]) && fs.statSync(paths[k]).size > 1024;
+    } catch (e) {
+      return false;
+    }
+  });
+}
+
+function buildStemUrls(id, paths) {
+  return {
+    instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
+    vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`,
+    drumsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=drums`,
+    bassUrl: `/api/stem?id=${encodeURIComponent(id)}&type=bass`,
+    otherUrl: `/api/stem?id=${encodeURIComponent(id)}&type=other`,
+    origUrl: paths && fs.existsSync(paths.orig) ? `/api/stem?id=${encodeURIComponent(id)}&type=orig` : `/api/stem?id=${encodeURIComponent(id)}&type=orig`
   };
 }
 
@@ -82,22 +106,17 @@ function startSeparationJob(id, force) {
   }
 
   const paths = getStemPaths(id);
-  if (!force && fs.existsSync(paths.inst) && fs.existsSync(paths.vocals)) {
-    const stat = fs.statSync(paths.inst);
-    if (stat.size > 1024) {
-      const doneJob = {
-        id,
-        status: 'done',
-        progress: 100,
-        stage: '100% voice-free AI instrumental ready (cached)!',
-        instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
-        vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`,
-        origUrl: fs.existsSync(paths.orig) ? `/api/stem?id=${encodeURIComponent(id)}&type=orig` : null
-      };
-      console.log(`[AI] Cache hit for ${id}`);
-      separationJobs.set(id, doneJob);
-      return doneJob;
-    }
+  if (!force && areStemsCached(paths)) {
+    const doneJob = {
+      id,
+      status: 'done',
+      progress: 100,
+      stage: '4-Stem AI split & pure instrumental ready (cached)!',
+      ...buildStemUrls(id, paths)
+    };
+    console.log(`[AI] Cache hit for ${id}`);
+    separationJobs.set(id, doneJob);
+    return doneJob;
   }
 
   // Cancel any previous running separation so GPU VRAM never deadlocks
@@ -110,10 +129,8 @@ function startSeparationJob(id, force) {
     id,
     status: 'running',
     progress: 2,
-    stage: 'Starting AI vocal removal engine...',
-    instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
-    vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`,
-    origUrl: `/api/stem?id=${encodeURIComponent(id)}&type=orig`,
+    stage: 'Starting AI 4-stem splitter...',
+    ...buildStemUrls(id, null),
     error: null
   };
   separationJobs.set(id, job);
@@ -121,9 +138,17 @@ function startSeparationJob(id, force) {
   const args = [SEPARATOR_SCRIPT, '--youtube', id, '--id', id];
   if (force) args.push('--force');
 
-  console.log(`[AI] Starting separation for ${id}`);
+  console.log(`[AI] Starting 4-stem separation for ${id}`);
   const proc = spawn('python', args, {
-    env: { ...process.env, KP_CACHE_DIR: CACHE_ROOT, TORCH_HOME: path.join(CACHE_ROOT, 'torch') },
+    env: {
+      ...process.env,
+      KP_CACHE_DIR: CACHE_ROOT,
+      TORCH_HOME: path.join(CACHE_ROOT, 'torch'),
+      HF_HOME: path.join(CACHE_ROOT, 'hf'),
+      HF_HUB_DISABLE_SYMLINKS_WARNING: '1',
+      TEMP: path.join(CACHE_ROOT, 'tmp'),
+      TMP: path.join(CACHE_ROOT, 'tmp')
+    },
     windowsHide: true
   });
 
@@ -270,15 +295,13 @@ const server = http.createServer((req, res) => {
     if (existing) return sendJson(res, 200, existing);
 
     const paths = getStemPaths(id);
-    if (fs.existsSync(paths.inst) && fs.existsSync(paths.vocals)) {
+    if (areStemsCached(paths)) {
       return sendJson(res, 200, {
         id,
         status: 'done',
         progress: 100,
-        stage: '100% voice-free AI instrumental ready (cached)!',
-        instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
-        vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`,
-        origUrl: fs.existsSync(paths.orig) ? `/api/stem?id=${encodeURIComponent(id)}&type=orig` : null
+        stage: '4-Stem AI split & pure instrumental ready (cached)!',
+        ...buildStemUrls(id, paths)
       });
     }
     return sendJson(res, 200, { id, status: 'idle', progress: 0, stage: 'Not started' });
@@ -288,7 +311,8 @@ const server = http.createServer((req, res) => {
     const urlObj = new URL(req.url, `http://localhost:${PORT}`);
     const id = (urlObj.searchParams.get('id') || '').trim();
     const rawType = urlObj.searchParams.get('type');
-    const type = rawType === 'vocals' ? 'vocals' : rawType === 'orig' ? 'orig' : 'inst';
+    const validTypes = ['inst', 'vocals', 'drums', 'bass', 'other', 'orig'];
+    const type = validTypes.includes(rawType) ? rawType : 'inst';
     const download = urlObj.searchParams.get('download') === '1';
     if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
       res.writeHead(400, { 'Content-Type': 'text/plain' });

@@ -98,6 +98,11 @@ function d(t){
   this.aiOutGain=null;
   this.aiInstUrl=null;
   this.aiOrigUrl=null;
+  this.aiStemUrls=null; // { vocals, drums, bass, other }
+  this.aiStemEls=null;  // { vocals: Audio, drums: Audio, bass: Audio, other: Audio }
+  this.aiStemGains=null;
+  this.aiStemLevels={vocals:0,drums:100,bass:100,other:100};
+  this.aiStemMode="inst"; // "inst" | "full" | "stems"
   this.aiActiveSrc="";
   this.aiPlaying=!1;
   this.aiLastSeekAt=0;
@@ -189,6 +194,9 @@ function d(t){
   // Lyrics Controls
   this.bindLyrics();
 
+  // 4-Stem Split Mixer Controls
+  this.bindStemMixer();
+
   window.addEventListener("pagehide",function(){i.stop();i.stopAiSource()});
 
   if(this.cap){
@@ -227,9 +235,21 @@ d.prototype.setOrig=function(t){
 
 d.prototype.setVr=function(t){
   this.vr=!!t;
+  if(this.vr){
+    this.aiStemLevels.vocals=0;
+    this.aiStemLevels.drums=100;
+    this.aiStemLevels.bass=100;
+    this.aiStemLevels.other=100;
+  }else{
+    this.aiStemLevels.vocals=100;
+    this.aiStemLevels.drums=100;
+    this.aiStemLevels.bass=100;
+    this.aiStemLevels.other=100;
+  }
   if(this.vr&&this.vid&&this.aiVid!==this.vid&&this.aiState!=="running"){
     this.startAiSeparation(this.vid);
   }
+  this.updateStemMixerUI();
   this.render();
   this.syncAiAudioMode();
 };
@@ -327,6 +347,23 @@ d.prototype.ensureAiAudioCtx=function(){
     this.aiMediaSrc=this.aiCtx.createMediaElementSource(this.aiAudioEl);
     this.aiOutGain=this.aiCtx.createGain();
     this.aiOutGain.gain.value=1;
+
+    // 4-Stem Split Mixer Audio Elements & Gain Nodes
+    this.aiStemEls={};
+    this.aiStemGains={};
+    ["vocals","drums","bass","other"].forEach(function(key){
+      var el=new Audio();
+      el.preload="none";
+      el.crossOrigin="anonymous";
+      var src=self.aiCtx.createMediaElementSource(el);
+      var gain=self.aiCtx.createGain();
+      gain.gain.value=(self.aiStemLevels[key]||0)/100;
+      src.connect(gain);
+      gain.connect(self.aiOutGain);
+      self.aiStemEls[key]=el;
+      self.aiStemGains[key]=gain;
+    });
+
     this.aiCtx.onstatechange=function(){self.updateAiUI()};
   }
   var p=this.aiCtx.state==="suspended"?this.aiCtx.resume().catch(function(){}):Promise.resolve();
@@ -353,6 +390,7 @@ d.prototype.ensureAiAudioCtx=function(){
 };
 
 d.prototype.resetAiState=function(){
+  var self=this;
   this.aiGen++;
   if(this.aiPollTimer){clearInterval(this.aiPollTimer);this.aiPollTimer=null}
   this.stopAiSyncLoop();
@@ -363,12 +401,20 @@ d.prototype.resetAiState=function(){
   this.aiStage="";
   this.aiInstUrl=null;
   this.aiOrigUrl=null;
+  this.aiStemUrls=null;
   this.aiActiveSrc="";
   if(this.aiAudioEl){
     try{this.aiAudioEl.pause();this.aiAudioEl.removeAttribute("src");this.aiAudioEl.load()}catch(e){}
   }
+  if(this.aiStemEls){
+    ["vocals","drums","bass","other"].forEach(function(k){
+      var el=self.aiStemEls[k];
+      if(el){try{el.pause();el.removeAttribute("src");el.load()}catch(e){}}
+    });
+  }
   if(this.player&&this.player.unMute){try{this.player.unMute()}catch(e){}}
   this.updateAiUI();
+  this.updateStemMixerUI();
 };
 
 d.prototype.startAiSeparation=function(vid){
@@ -380,11 +426,13 @@ d.prototype.startAiSeparation=function(vid){
   this.aiVid=vid;
   this.aiState="running";
   this.aiProgress=2;
-  this.aiStage="Starting GPU AI stem separator (0% vocal bleed)...";
+  this.aiStage="Starting Hybrid Transformer Demucs 4-stem split...";
   this.aiInstUrl=null;
   this.aiOrigUrl=null;
+  this.aiStemUrls=null;
   this.aiActiveSrc="";
   this.updateAiUI();
+  this.updateStemMixerUI();
   this.render();
 
   fetch("/api/separate?id="+encodeURIComponent(vid))
@@ -430,10 +478,10 @@ d.prototype.handleAiJobUpdate=function(job,gen){
     if(this.aiPollTimer){clearInterval(this.aiPollTimer);this.aiPollTimer=null}
     this.aiState="loading";
     this.aiProgress=98;
-    this.aiStage="Preparing 100% voice-free instrumental stream...";
+    this.aiStage="Preparing pure 4-stem audio streams...";
     this.updateAiUI();
     this.render();
-    this.loadAiStems(job.instUrl,job.origUrl||null,gen);
+    this.loadAiStems(job,gen);
     return;
   }
 
@@ -448,13 +496,21 @@ d.prototype.onAiError=function(msg){
   this.render();
 };
 
-d.prototype.loadAiStems=function(instUrl,origUrl,gen){
+d.prototype.loadAiStems=function(job,gen){
   var self=this;
+  var instUrl=job.instUrl;
+  var origUrl=job.origUrl||null;
   this.ensureAiAudioCtx()
     .then(function(){
       if(gen!==self.aiGen)return;
       self.aiInstUrl=instUrl;
       self.aiOrigUrl=origUrl;
+      self.aiStemUrls={
+        vocals:job.vocalsUrl||null,
+        drums:job.drumsUrl||null,
+        bass:job.bassUrl||null,
+        other:job.otherUrl||null
+      };
       var targetUrl=self.vr?instUrl:(origUrl||instUrl);
       self.aiActiveSrc=targetUrl;
       self.aiAudioEl.src=targetUrl;
@@ -472,16 +528,25 @@ d.prototype.loadAiStems=function(instUrl,origUrl,gen){
       if(gen!==self.aiGen)return;
       self.aiState="ready";
       self.aiProgress=100;
-      self.aiStage="✅ Ready: 100% voice removed! Pure instrumental synced with video.";
+      self.aiStage="✅ Ready: 4 clean stems split! Zero vocal-removal noise on music.";
 
+      var baseName=(self.currentTitle?cleanTitle(self.currentTitle):"youtube-"+self.vid).replace(/[\\/:*?"<>|]+/g,"");
       var dl=self.q("[data-yt-ai-dl]");
       if(dl){
         dl.href=instUrl+"&download=1";
-        var fname=(self.currentTitle?cleanTitle(self.currentTitle):"youtube-"+self.vid)+" (Instrumental).wav";
-        dl.setAttribute("download",fname.replace(/[\\/:*?"<>|]+/g,""));
+        dl.setAttribute("download",baseName+" (Instrumental).wav");
       }
+      ["vocals","drums","bass","other"].forEach(function(k){
+        var sdl=self.q('[data-stem-dl="'+k+'"]');
+        var sUrl=self.aiStemUrls&&self.aiStemUrls[k];
+        if(sdl&&sUrl){
+          sdl.href=sUrl+"&download=1";
+          sdl.setAttribute("download",baseName+" ("+k+").wav");
+        }
+      });
 
       self.updateAiUI();
+      self.updateStemMixerUI();
       self.render();
       self.startAiSyncLoop();
       if(self.player&&typeof self.player.getPlayerState==="function"&&self.player.getPlayerState()===1){
@@ -492,6 +557,111 @@ d.prototype.loadAiStems=function(instUrl,origUrl,gen){
       if(gen!==self.aiGen)return;
       self.onAiError("Audio init error: "+err.message);
     });
+};
+
+d.prototype.computeStemMode=function(){
+  var L=this.aiStemLevels;
+  if(L.vocals===0&&L.drums===100&&L.bass===100&&L.other===100)return"inst";
+  if(L.vocals===100&&L.drums===100&&L.bass===100&&L.other===100)return"full";
+  return"stems";
+};
+
+d.prototype.bindStemMixer=function(){
+  var self=this,q=this.q;
+  var applyPreset=function(name){
+    self.ensureAiAudioCtx();
+    if(name==="karaoke"){self.aiStemLevels={vocals:0,drums:100,bass:100,other:100};self.vr=!0}
+    else if(name==="full"){self.aiStemLevels={vocals:100,drums:100,bass:100,other:100};self.vr=!1}
+    else if(name==="vocals"){self.aiStemLevels={vocals:100,drums:0,bass:0,other:0};self.vr=!1}
+    else if(name==="music"){self.aiStemLevels={vocals:0,drums:0,bass:0,other:100};self.vr=!0}
+    else if(name==="rhythm"){self.aiStemLevels={vocals:0,drums:100,bass:100,other:0};self.vr=!0}
+    self.updateStemMixerUI();
+    self.render();
+    self.syncAiAudioMode();
+  };
+
+  [].forEach.call(this.el.querySelectorAll("[data-yt-stem-preset]"),function(btn){
+    btn.addEventListener("click",function(){applyPreset(btn.getAttribute("data-yt-stem-preset"))});
+  });
+
+  ["vocals","drums","bass","other"].forEach(function(k){
+    var mBtn=q('[data-stem-mute="'+k+'"]');
+    var sBtn=q('[data-stem-solo="'+k+'"]');
+    var vInp=q('[data-stem-vol="'+k+'"]');
+
+    mBtn&&mBtn.addEventListener("click",function(){
+      self.ensureAiAudioCtx();
+      self.aiStemLevels[k]=self.aiStemLevels[k]>0?0:100;
+      if(k==="vocals")self.vr=(self.aiStemLevels.vocals===0);
+      self.updateStemMixerUI();
+      self.render();
+      self.syncAiAudioMode();
+    });
+
+    sBtn&&sBtn.addEventListener("click",function(){
+      self.ensureAiAudioCtx();
+      var isSoloNow=self.aiStemLevels[k]===100&&["vocals","drums","bass","other"].every(function(o){return o===k||self.aiStemLevels[o]===0});
+      if(isSoloNow){
+        self.aiStemLevels={vocals:0,drums:100,bass:100,other:100};
+        self.vr=!0;
+      }else{
+        self.aiStemLevels={vocals:0,drums:0,bass:0,other:0};
+        self.aiStemLevels[k]=100;
+        self.vr=(k!=="vocals");
+      }
+      self.updateStemMixerUI();
+      self.render();
+      self.syncAiAudioMode();
+    });
+
+    vInp&&vInp.addEventListener("input",function(){
+      self.ensureAiAudioCtx();
+      self.aiStemLevels[k]=+vInp.value;
+      if(k==="vocals")self.vr=(self.aiStemLevels.vocals===0);
+      self.updateStemMixerUI();
+      self.render();
+      self.syncAiAudioMode();
+    });
+  });
+};
+
+d.prototype.updateStemMixerUI=function(){
+  var q=this.q,L=this.aiStemLevels;
+  var card=q("[data-yt-stems-card]");
+  if(card){
+    card.hidden=(this.aiState!=="ready");
+  }
+  ["vocals","drums","bass","other"].forEach(function(k){
+    var val=L[k];
+    var pct=q('[data-stem-pct="'+k+'"]');
+    var mBtn=q('[data-stem-mute="'+k+'"]');
+    var sBtn=q('[data-stem-solo="'+k+'"]');
+    var vInp=q('[data-stem-vol="'+k+'"]');
+    if(pct)pct.textContent=val+"%";
+    if(vInp&&+vInp.value!==val)vInp.value=val;
+    if(mBtn){
+      mBtn.classList.toggle("is-muted",val===0);
+      mBtn.textContent=val===0?"Muted":"On";
+    }
+    if(sBtn){
+      var soloed=val>0&&["vocals","drums","bass","other"].every(function(o){return o===k||L[o]===0});
+      sBtn.classList.toggle("active",soloed);
+    }
+    if(this.aiStemGains&&this.aiStemGains[k]&&this.aiCtx){
+      this.aiStemGains[k].gain.setTargetAtTime(val/100,this.aiCtx.currentTime,0.015);
+    }
+  },this);
+
+  var activePreset=
+    L.vocals===0&&L.drums===100&&L.bass===100&&L.other===100?"karaoke":
+    L.vocals===100&&L.drums===100&&L.bass===100&&L.other===100?"full":
+    L.vocals===100&&L.drums===0&&L.bass===0&&L.other===0?"vocals":
+    L.vocals===0&&L.drums===0&&L.bass===0&&L.other===100?"music":
+    L.vocals===0&&L.drums===100&&L.bass===100&&L.other===0?"rhythm":"";
+
+  [].forEach.call(this.el.querySelectorAll("[data-yt-stem-preset]"),function(btn){
+    btn.classList.toggle("active",btn.getAttribute("data-yt-stem-preset")===activePreset);
+  });
 };
 
 d.prototype.updateAiUI=function(){
@@ -516,14 +686,22 @@ d.prototype.updateAiUI=function(){
     tools.hidden=(this.aiState!=="ready");
   }
   if(unmute){
-    var needUnlock=(this.aiState==="ready"&&this.vr&&this.aiCtx&&this.aiCtx.state==="suspended");
+    var needMix=this.computeStemMode()!=="full"||this.ratio()!==1;
+    var needUnlock=(this.aiState==="ready"&&needMix&&this.aiCtx&&this.aiCtx.state==="suspended");
     unmute.hidden=!needUnlock;
   }
 };
 
 d.prototype.stopAiSource=function(){
+  var self=this;
   if(this.aiAudioEl&&!this.aiAudioEl.paused){
     try{this.aiAudioEl.pause()}catch(e){}
+  }
+  if(this.aiStemEls){
+    ["vocals","drums","bass","other"].forEach(function(k){
+      var el=self.aiStemEls[k];
+      if(el&&!el.paused){try{el.pause()}catch(e){}}
+    });
   }
   this.aiPlaying=!1;
 };
@@ -534,16 +712,30 @@ d.prototype.syncAiAudioMode=function(){
     this.stopAiSource();
     return;
   }
-  var useAiAudio=this.vr||(this.ratio()!==1&&!!this.aiOrigUrl);
+  var mode=this.computeStemMode();
+  this.aiStemMode=mode;
+  var useAiAudio=(mode!=="full")||(this.ratio()!==1&&!!this.aiOrigUrl);
+
   if(useAiAudio){
-    var wantSrc=this.vr?this.aiInstUrl:this.aiOrigUrl;
-    if(wantSrc&&this.aiActiveSrc!==wantSrc){
-      var curPos=this.player.getCurrentTime?this.player.getCurrentTime():this.aiAudioEl.currentTime;
-      this.aiActiveSrc=wantSrc;
-      this.aiAudioEl.src=wantSrc;
-      this.aiAudioEl.load();
-      try{this.aiAudioEl.currentTime=Math.max(0,(curPos||0)+this.aiOffset)}catch(e){}
-      this.aiLastSeekAt=Date.now();
+    if(mode==="stems"){
+      if(!this.aiAudioEl.paused){try{this.aiAudioEl.pause()}catch(e){}}
+    }else{
+      var self=this;
+      if(this.aiStemEls){
+        ["vocals","drums","bass","other"].forEach(function(k){
+          var el=self.aiStemEls[k];
+          if(el&&!el.paused){try{el.pause()}catch(e){}}
+        });
+      }
+      var wantSrc=(mode==="inst")?this.aiInstUrl:this.aiOrigUrl;
+      if(wantSrc&&this.aiActiveSrc!==wantSrc){
+        var curPos=this.player.getCurrentTime?this.player.getCurrentTime():this.aiAudioEl.currentTime;
+        this.aiActiveSrc=wantSrc;
+        this.aiAudioEl.src=wantSrc;
+        this.aiAudioEl.load();
+        try{this.aiAudioEl.currentTime=Math.max(0,(curPos||0)+this.aiOffset)}catch(e){}
+        this.aiLastSeekAt=Date.now();
+      }
     }
     if(this.aiCtx&&this.aiCtx.state==="running"){
       try{this.player.mute()}catch(e){}
@@ -559,13 +751,16 @@ d.prototype.syncAiAudioMode=function(){
 };
 
 d.prototype.syncAiPlayback=function(forceRestart){
+  var self=this;
   if(this.aiState!=="ready"||!this.aiAudioEl||!this.aiCtx||!this.player)return;
   if(this.live&&this.live.on){
     this.stopAiSource();
     return;
   }
   var state=this.player.getPlayerState?this.player.getPlayerState():-1;
-  var useAiAudio=this.vr||(this.ratio()!==1&&!!this.aiOrigUrl);
+  var mode=this.computeStemMode();
+  this.aiStemMode=mode;
+  var useAiAudio=(mode!=="full")||(this.ratio()!==1&&!!this.aiOrigUrl);
 
   if(state!==1||!useAiAudio){
     if(this.aiPlaying||!this.aiAudioEl.paused)this.stopAiSource();
@@ -580,7 +775,43 @@ d.prototype.syncAiPlayback=function(forceRestart){
 
   try{this.player.mute()}catch(e){}
 
-  var wantSrc=this.vr?this.aiInstUrl:this.aiOrigUrl;
+  var ytTime=this.player.getCurrentTime?this.player.getCurrentTime():0;
+  var targetOffset=Math.max(0,ytTime+this.aiOffset);
+  var spd=this.player.getPlaybackRate?this.player.getPlaybackRate():1;
+  var nowMs=Date.now();
+
+  if(mode==="stems"&&this.aiStemEls&&this.aiStemUrls){
+    if(!this.aiAudioEl.paused){try{this.aiAudioEl.pause()}catch(e){}}
+    ["vocals","drums","bass","other"].forEach(function(k){
+      var el=self.aiStemEls[k];
+      var gain=self.aiStemGains[k];
+      var lvl=self.aiStemLevels[k];
+      var url=self.aiStemUrls[k];
+      if(gain)gain.gain.setTargetAtTime(lvl/100,self.aiCtx.currentTime,0.015);
+      if(!el||!url)return;
+      if(lvl===0){
+        if(!el.paused){try{el.pause()}catch(e){}}
+        return;
+      }
+      if(!el.getAttribute("data-loaded-src")||el.getAttribute("data-loaded-src")!==url){
+        el.setAttribute("data-loaded-src",url);
+        el.src=url;
+        el.load();
+      }
+      if(el.playbackRate!==spd){try{el.playbackRate=spd}catch(e){}}
+      var sDrift=Math.abs((el.currentTime||0)-targetOffset);
+      if(el.paused){
+        if(el.readyState>=1){try{el.currentTime=targetOffset}catch(e){}}
+        el.play().catch(function(){});
+      }else if((forceRestart&&sDrift>0.15)||(!forceRestart&&sDrift>0.45&&nowMs-self.aiLastSeekAt>900)){
+        if(el.readyState>=1){try{el.currentTime=targetOffset}catch(e){};self.aiLastSeekAt=nowMs}
+      }
+    });
+    this.aiPlaying=!0;
+    return;
+  }
+
+  var wantSrc=(mode==="inst")?this.aiInstUrl:this.aiOrigUrl;
   if(wantSrc&&this.aiActiveSrc!==wantSrc){
     this.aiActiveSrc=wantSrc;
     this.aiAudioEl.src=wantSrc;
@@ -588,9 +819,6 @@ d.prototype.syncAiPlayback=function(forceRestart){
     forceRestart=!0;
   }
 
-  var ytTime=this.player.getCurrentTime?this.player.getCurrentTime():0;
-  var targetOffset=Math.max(0,ytTime+this.aiOffset);
-  var spd=this.player.getPlaybackRate?this.player.getPlaybackRate():1;
   if(this.aiAudioEl.playbackRate!==spd){
     try{this.aiAudioEl.playbackRate=spd}catch(e){}
   }
@@ -600,7 +828,6 @@ d.prototype.syncAiPlayback=function(forceRestart){
     return;
   }
 
-  var nowMs=Date.now();
   var drift=Math.abs((this.aiAudioEl.currentTime||0)-targetOffset);
   if(this.aiAudioEl.paused){
     if(this.aiAudioEl.readyState>=1){

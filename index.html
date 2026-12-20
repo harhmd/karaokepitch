@@ -649,7 +649,7 @@
                   <a class="opc-yt-ai-dl" data-yt-ai-dl href="#" download>💾 Download Instrumental</a>
                 </div>
               </div>
-              <p class="opc-yt-hint opc-yt-vr-hint" data-yt-vrhint>Uses GPU AI (Hybrid Demucs) to completely strip lead, backing vocals &amp; reverb — no tiny background voice.</p>
+              <p class="opc-yt-hint opc-yt-vr-hint" data-yt-vrhint>Uses Hybrid Transformer Demucs AI to split Vocals cleanly from Drums, Bass &amp; Music — zero vocal-removal noise on instruments.</p>
             </div>
 
             <div class="opc-yt-live">
@@ -659,6 +659,73 @@
                 <button type="button" class="opc-yt-stop" data-yt-stop>Stop</button>
               </div>
               <p class="opc-yt-status" data-yt-status aria-live="polite">Off. Load a video, press play, then start the live pitch change.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4-Stem Split Mixer Panel -->
+        <div class="opc-yt-stems-card" data-yt-stems-card hidden>
+          <div class="opc-yt-stems-head">
+            <div class="opc-yt-stems-titlewrap">
+              <h3 class="opc-yt-stems-title">🎛️ AI 4-Stem Split Mixer</h3>
+              <span class="opc-yt-stems-sub">Each track is cleanly separated — mix or mute Vocals, Drums, Bass &amp; Music independently</span>
+            </div>
+            <div class="opc-yt-stem-presets" role="group" aria-label="Stem mix presets">
+              <button type="button" class="opc-yt-tb-btn active" data-yt-stem-preset="karaoke">🎤 Remove Voice (Karaoke)</button>
+              <button type="button" class="opc-yt-tb-btn" data-yt-stem-preset="full">🔊 Full Song</button>
+              <button type="button" class="opc-yt-tb-btn" data-yt-stem-preset="vocals">🎤 Vocals Only</button>
+              <button type="button" class="opc-yt-tb-btn" data-yt-stem-preset="music">🎹 Music Only</button>
+              <button type="button" class="opc-yt-tb-btn" data-yt-stem-preset="rhythm">🥁 Drums + Bass</button>
+            </div>
+          </div>
+          <div class="opc-yt-stems-grid">
+            <div class="opc-yt-stem-row" data-stem="vocals">
+              <div class="opc-yt-stem-meta">
+                <span class="opc-yt-stem-name">🎤 Vocals (Voice)</span>
+                <span class="opc-yt-stem-pct" data-stem-pct="vocals">0%</span>
+              </div>
+              <div class="opc-yt-stem-ctrl">
+                <button type="button" class="opc-yt-stem-mute is-muted" data-stem-mute="vocals">Muted</button>
+                <button type="button" class="opc-yt-stem-solo" data-stem-solo="vocals">Solo</button>
+                <input type="range" min="0" max="100" value="0" class="opc-yt-stem-vol" data-stem-vol="vocals" aria-label="Vocals volume">
+                <a class="opc-yt-stem-dl" data-stem-dl="vocals" href="#" download title="Download isolated Vocals WAV">💾 WAV</a>
+              </div>
+            </div>
+            <div class="opc-yt-stem-row" data-stem="drums">
+              <div class="opc-yt-stem-meta">
+                <span class="opc-yt-stem-name">🥁 Drums</span>
+                <span class="opc-yt-stem-pct" data-stem-pct="drums">100%</span>
+              </div>
+              <div class="opc-yt-stem-ctrl">
+                <button type="button" class="opc-yt-stem-mute" data-stem-mute="drums">On</button>
+                <button type="button" class="opc-yt-stem-solo" data-stem-solo="drums">Solo</button>
+                <input type="range" min="0" max="100" value="100" class="opc-yt-stem-vol" data-stem-vol="drums" aria-label="Drums volume">
+                <a class="opc-yt-stem-dl" data-stem-dl="drums" href="#" download title="Download isolated Drums WAV">💾 WAV</a>
+              </div>
+            </div>
+            <div class="opc-yt-stem-row" data-stem="bass">
+              <div class="opc-yt-stem-meta">
+                <span class="opc-yt-stem-name">🎸 Bass</span>
+                <span class="opc-yt-stem-pct" data-stem-pct="bass">100%</span>
+              </div>
+              <div class="opc-yt-stem-ctrl">
+                <button type="button" class="opc-yt-stem-mute" data-stem-mute="bass">On</button>
+                <button type="button" class="opc-yt-stem-solo" data-stem-solo="bass">Solo</button>
+                <input type="range" min="0" max="100" value="100" class="opc-yt-stem-vol" data-stem-vol="bass" aria-label="Bass volume">
+                <a class="opc-yt-stem-dl" data-stem-dl="bass" href="#" download title="Download isolated Bass WAV">💾 WAV</a>
+              </div>
+            </div>
+            <div class="opc-yt-stem-row" data-stem="other">
+              <div class="opc-yt-stem-meta">
+                <span class="opc-yt-stem-name">🎹 Music / Instruments</span>
+                <span class="opc-yt-stem-pct" data-stem-pct="other">100%</span>
+              </div>
+              <div class="opc-yt-stem-ctrl">
+                <button type="button" class="opc-yt-stem-mute" data-stem-mute="other">On</button>
+                <button type="button" class="opc-yt-stem-solo" data-stem-solo="other">Solo</button>
+                <input type="range" min="0" max="100" value="100" class="opc-yt-stem-vol" data-stem-vol="other" aria-label="Music instruments volume">
+                <a class="opc-yt-stem-dl" data-stem-dl="other" href="#" download title="Download isolated Music WAV">💾 WAV</a>
+              </div>
             </div>
           </div>
         </div>
@@ -1038,7 +1105,7 @@
   <!-- Scripts -->
   <script src="assets/pitch-changer-tool-final.js"></script>
   <script src="assets/opc-karaoke-pitch-changer.js"></script>
-  <script src="assets/opc-youtube-pitch-changer.js?v=20261220b"></script>
+  <script src="assets/opc-youtube-pitch-changer.js?v=20261220c"></script>
 
   <script>
     // Tab Switching Logic

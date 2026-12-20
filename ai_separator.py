@@ -321,6 +321,7 @@ def main():
 
     inst_out = os.path.join(STEMS_DIR, f"{safe_id}_inst.wav")
     vocals_out = os.path.join(STEMS_DIR, f"{safe_id}_vocals.wav")
+    orig_out = os.path.join(STEMS_DIR, f"{safe_id}_orig.wav")
 
     if not args.force and os.path.exists(inst_out) and os.path.exists(vocals_out) and os.path.getsize(inst_out) > 1024:
         info = sf.info(inst_out)
@@ -337,6 +338,8 @@ def main():
             raise ValueError("Provide --youtube or --file")
 
         separate_stems(tmp_wav, inst_out, vocals_out, ultra_clean=True)
+        if os.path.exists(tmp_wav):
+            os.replace(tmp_wav, orig_out)
     finally:
         if os.path.exists(tmp_wav):
             try:

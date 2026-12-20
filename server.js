@@ -43,7 +43,8 @@ function sendJson(res, status, data, cacheControl = 'no-cache') {
 function getStemPaths(id) {
   return {
     inst: path.join(STEMS_DIR, `${id}_inst.wav`),
-    vocals: path.join(STEMS_DIR, `${id}_vocals.wav`)
+    vocals: path.join(STEMS_DIR, `${id}_vocals.wav`),
+    orig: path.join(STEMS_DIR, `${id}_orig.wav`)
   };
 }
 
@@ -90,8 +91,10 @@ function startSeparationJob(id, force) {
         progress: 100,
         stage: '100% voice-free AI instrumental ready (cached)!',
         instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
-        vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`
+        vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`,
+        origUrl: fs.existsSync(paths.orig) ? `/api/stem?id=${encodeURIComponent(id)}&type=orig` : null
       };
+      console.log(`[AI] Cache hit for ${id}`);
       separationJobs.set(id, doneJob);
       return doneJob;
     }
@@ -110,6 +113,7 @@ function startSeparationJob(id, force) {
     stage: 'Starting AI vocal removal engine...',
     instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
     vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`,
+    origUrl: `/api/stem?id=${encodeURIComponent(id)}&type=orig`,
     error: null
   };
   separationJobs.set(id, job);
@@ -221,7 +225,8 @@ const server = http.createServer((req, res) => {
       return sendJson(res, 400, { error: 'Missing query parameter q' });
     }
     fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {
-      headers: { 'User-Agent': 'KaraokePitch/1.0 (https://github.com/harhmd/karaokepitch)' }
+      headers: { 'User-Agent': 'KaraokePitch/1.0 (https://github.com/harhmd/karaokepitch)' },
+      signal: AbortSignal.timeout(8000)
     })
       .then(r => r.json())
       .then(data => sendJson(res, 200, data, 'public, max-age=3600'))
@@ -235,7 +240,9 @@ const server = http.createServer((req, res) => {
     if (!id) {
       return sendJson(res, 400, { error: 'Missing id parameter' });
     }
-    fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${encodeURIComponent(id)}&format=json`)
+    fetch(`https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${encodeURIComponent(id)}&format=json`, {
+      signal: AbortSignal.timeout(8000)
+    })
       .then(r => r.json())
       .then(data => sendJson(res, 200, data, 'public, max-age=86400'))
       .catch(err => sendJson(res, 502, { error: err.message }));
@@ -270,7 +277,8 @@ const server = http.createServer((req, res) => {
         progress: 100,
         stage: '100% voice-free AI instrumental ready (cached)!',
         instUrl: `/api/stem?id=${encodeURIComponent(id)}&type=inst`,
-        vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`
+        vocalsUrl: `/api/stem?id=${encodeURIComponent(id)}&type=vocals`,
+        origUrl: fs.existsSync(paths.orig) ? `/api/stem?id=${encodeURIComponent(id)}&type=orig` : null
       });
     }
     return sendJson(res, 200, { id, status: 'idle', progress: 0, stage: 'Not started' });
@@ -279,7 +287,8 @@ const server = http.createServer((req, res) => {
   if (reqPath === '/api/stem') {
     const urlObj = new URL(req.url, `http://localhost:${PORT}`);
     const id = (urlObj.searchParams.get('id') || '').trim();
-    const type = urlObj.searchParams.get('type') === 'vocals' ? 'vocals' : 'inst';
+    const rawType = urlObj.searchParams.get('type');
+    const type = rawType === 'vocals' ? 'vocals' : rawType === 'orig' ? 'orig' : 'inst';
     const download = urlObj.searchParams.get('download') === '1';
     if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
       res.writeHead(400, { 'Content-Type': 'text/plain' });
